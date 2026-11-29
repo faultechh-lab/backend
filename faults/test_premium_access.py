@@ -7,15 +7,17 @@ from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
 from accounts.models import AuditLog, Company, DefinedDevice, User
-from .models import Brand, Category, FaultCodes, FavoriteFaultCode, Model
+from .models import Brand, Category, FaultCodes, FavoriteBrand, FavoriteFaultCode, FavoriteModel, Model
 
 
 class PremiumContentTests(TestCase):
     endpoints = (
         'fault-codes-list', 'parameter-list', 'boiler-card-repair',
         'boiler-parts-list', 'video-list', 'room-thermostat',
-        'search-fault-codes', 'favorite-brand', 'favorite-model', 'favorite-fault-code',
+        'search-fault-codes', 'favorite-fault-code',
     )
+
+    catalog_favorites = ('favorite-brand', 'favorite-model')
 
     @classmethod
     def setUpTestData(cls):
@@ -29,6 +31,8 @@ class PremiumContentTests(TestCase):
             code='F01', fault_description='PREMIUM_SECRET',
         )
         FavoriteFaultCode.objects.create(user=cls.user, fault=cls.fault)
+        FavoriteBrand.objects.create(user=cls.user, brand=cls.brand)
+        FavoriteModel.objects.create(user=cls.user, model=cls.model)
 
     def setUp(self):
         self.client = APIClient()
@@ -49,14 +53,60 @@ class PremiumContentTests(TestCase):
     def test_anonymous_denied(self):
         self.client.credentials()
         self.assert_endpoints(401)
+        for endpoint in self.catalog_favorites:
+            self.assertEqual(self.client.get(f'/api/faults/{endpoint}/').status_code, 401)
+
+    def test_expired_trial_can_read_empty_catalog_favorites_but_cannot_modify(self):
+        User.objects.filter(pk=self.user.pk).update(
+            has_used_trial=True, trial_started_at=timezone.now() - timedelta(days=4),
+        )
+        for endpoint in self.catalog_favorites:
+            with self.subTest(endpoint=endpoint):
+                url = f'/api/faults/{endpoint}/'
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data, [])
+                self.assertEqual(self.client.post(url, {}).status_code, 403)
+                self.assertEqual(self.client.delete(url).status_code, 403)
+
+        User.objects.filter(pk=self.user.pk).update(trial_started_at=timezone.now())
+        for endpoint in self.catalog_favorites:
+            with self.subTest(endpoint=endpoint):
+                response = self.client.get(f'/api/faults/{endpoint}/')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(len(response.data), 1)
+
+    def test_search_audits_expired_trial_with_request_metadata(self):
+        User.objects.filter(pk=self.user.pk).update(
+            has_used_trial=True, trial_started_at=timezone.now() - timedelta(days=4),
+        )
+        response = self.client.get(
+            '/api/faults/search-fault-codes/', {'search': 'F01', 'lang': 'tr'},
+            HTTP_X_FORWARDED_FOR='192.0.2.12', HTTP_USER_AGENT='test-mobile',
+        )
+        self.assertEqual(response.status_code, 403)
+        log = AuditLog.objects.get(action=AuditLog.ActionChoices.FAULT_CODES_ACCESS)
+        self.assertEqual(log.user, self.user)
+        self.assertEqual(log.ip_address, '192.0.2.12')
+        self.assertEqual(log.user_agent, 'test-mobile')
+        self.assertEqual(log.details['source'], 'search')
+        self.assertEqual(log.details['trial_status'], 'expired')
+        self.assertEqual(log.details['http_status'], 403)
+        self.assertEqual(log.details['record_count'], 0)
 
     def test_unauthorized_fault_codes_request_is_logged_without_user(self):
         self.client.credentials(HTTP_AUTHORIZATION='Token invalid')
-        response = self.client.get('/api/faults/fault-codes-list/', {'model_id': self.model.pk})
+        response = self.client.get(
+            '/api/faults/fault-codes-list/', {'model_id': self.model.pk},
+            REMOTE_ADDR='192.0.2.10', HTTP_USER_AGENT='test-mobile',
+        )
         self.assertEqual(response.status_code, 401)
         log = AuditLog.objects.get(action=AuditLog.ActionChoices.FAULT_CODES_ACCESS)
         self.assertIsNone(log.user_id)
+        self.assertEqual(log.ip_address, '192.0.2.10')
+        self.assertEqual(log.user_agent, 'test-mobile')
         self.assertEqual(log.details, {
+            'source': 'list',
             'http_status': 401, 'record_count': 0, 'trial_status': 'unknown',
             'model_id': str(self.model.pk),
         })
@@ -72,6 +122,7 @@ class PremiumContentTests(TestCase):
         log = AuditLog.objects.get(action=AuditLog.ActionChoices.FAULT_CODES_ACCESS)
         self.assertEqual(log.user, self.user)
         self.assertEqual(log.details, {
+            'source': 'list',
             'http_status': 500, 'record_count': 0, 'trial_status': 'active',
             'model_id': str(self.model.pk),
         })
@@ -87,6 +138,7 @@ class PremiumContentTests(TestCase):
         )
         self.assertEqual(self.client.get(url, params).status_code, 403)
         self.assertEqual(logs.get().details, {
+            'source': 'list',
             'http_status': 403, 'record_count': 0, 'trial_status': 'expired',
             'model_id': str(self.model.pk),
         })
@@ -94,6 +146,7 @@ class PremiumContentTests(TestCase):
         User.objects.filter(pk=self.user.pk).update(trial_started_at=start)
         self.assertEqual(self.client.get(url, params).status_code, 200)
         self.assertEqual(logs.first().details, {
+            'source': 'list',
             'http_status': 200, 'record_count': 1, 'trial_status': 'active',
             'model_id': str(self.model.pk),
         })

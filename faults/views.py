@@ -6,6 +6,7 @@ from accounts.utils import create_audit_log
 from django.db import DatabaseError, transaction
 from django.utils import timezone
 import logging
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from django.db.models import Q, Value
@@ -160,8 +161,8 @@ class ModelListView(APIView):
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 
-class FaultCodesListView(APIView):
-    permission_classes = [HasPremiumContentAccess]
+class FaultCodesAccessAuditMixin:
+    audit_source = 'list'
 
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)
@@ -206,7 +207,9 @@ class FaultCodesListView(APIView):
                 create_audit_log(
                     user,
                     AuditLog.ActionChoices.FAULT_CODES_ACCESS,
+                    request=request,
                     details={
+                        'source': self.audit_source,
                         'http_status': http_status,
                         'record_count': record_count,
                         'trial_status': trial_status,
@@ -215,6 +218,10 @@ class FaultCodesListView(APIView):
                 )
         except DatabaseError:
             logger.exception('Could not record fault codes access')
+
+
+class FaultCodesListView(FaultCodesAccessAuditMixin, APIView):
+    permission_classes = [HasPremiumContentAccess]
 
     def get(self, request):
         lang = request.GET.get("lang")
@@ -325,8 +332,21 @@ class RoomTermostatView(APIView):
         serializer = RoomTermostatSerializer(queryset, many=True,context={'request':request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
-class FavoriteBrandView(APIView):
+class CatalogFavoritesView(APIView):
     permission_classes = [HasPremiumContentAccess]
+
+    def handle_exception(self, exc):
+        if (
+            self.request.method == 'GET'
+            and isinstance(exc, PermissionDenied)
+            and isinstance(exc.detail, dict)
+            and exc.detail.get('code') == 'premium_required'
+        ):
+            return Response([], status=status.HTTP_200_OK)
+        return super().handle_exception(exc)
+
+
+class FavoriteBrandView(CatalogFavoritesView):
     def get(self, request):
         queryset = FavoriteBrand.objects.filter(user=request.user)
         serializer = FavoriteBrandSerializer(queryset, many=True,context={'request':request})
@@ -344,8 +364,7 @@ class FavoriteBrandView(APIView):
         favorite_brand.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-class FavoriteModelView(APIView):
-    permission_classes = [HasPremiumContentAccess]
+class FavoriteModelView(CatalogFavoritesView):
     def get(self, request):
         queryset = FavoriteModel.objects.filter(user=request.user)
         serializer = FavoriteModelSerializer(queryset, many=True,context={'request':request})
@@ -387,8 +406,9 @@ class FavoriteFaultCodeView(APIView):
 
 
 
-class SearchFaultCodesAPIView(APIView):
+class SearchFaultCodesAPIView(FaultCodesAccessAuditMixin, APIView):
     permission_classes = [HasPremiumContentAccess]
+    audit_source = 'search'
 
     def get(self, request):
         lang = request.GET.get("lang")
