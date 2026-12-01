@@ -166,7 +166,8 @@ class PremiumContentTests(TestCase):
         User.objects.filter(pk=self.user.pk).update(has_used_trial=True, trial_started_at=timezone.now())
         self.assert_endpoints(200)
         response = self.client.get('/api/faults/search-fault-codes/', {'search': 'F01', 'lang': 'tr'})
-        self.assertIn('PREMIUM_SECRET', str(response.data))
+        self.assertNotIn('PREMIUM_SECRET', str(response.data))
+        self.assertEqual(response.data[0]['model_id'], self.model.pk)
 
     def test_expired_trial_denied(self):
         User.objects.filter(pk=self.user.pk).update(

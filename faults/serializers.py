@@ -258,3 +258,14 @@ class SearchFaultCodesSerializer(serializers.ModelSerializer):
     class Meta:
         model = FaultCodes
         fields = ["id","code","image","category_name","brand_name","model_name","fault_description","spare_part_images"]
+
+
+class TrialFaultCodeSearchSerializer(serializers.ModelSerializer):
+    category_name = serializers.CharField(source='category.name', default=None)
+    brand_name = serializers.CharField(source='brand.name', default=None)
+    model_name = serializers.CharField(source='model.name')
+    model_preview = serializers.BooleanField(default=True)
+
+    class Meta:
+        model = FaultCodes
+        fields = ('id', 'code', 'category_name', 'brand_name', 'model_id', 'model_name', 'model_preview')

@@ -26,7 +26,8 @@ from .models import (
     RoomTermostatImage,
     FavoriteBrand,
     FavoriteModel,
-    FavoriteFaultCode
+    FavoriteFaultCode,
+    TrialModelQuotaSetting,
 )
 
 
@@ -238,3 +239,16 @@ admin.site.register(RoomTermostat, RoomTermostatAdmin)
 admin.site.register(FavoriteBrand, FavoriteBrandAdmin)
 admin.site.register(FavoriteModel, FavoriteModelAdmin)
 admin.site.register(FavoriteFaultCode, FavoriteFaultCodeAdmin)
+
+
+
+@admin.register(TrialModelQuotaSetting)
+class TrialModelQuotaSettingAdmin(admin.ModelAdmin):
+    fields = ('daily_model_limit',)
+    list_display = ('__str__', 'daily_model_limit')
+
+    def has_add_permission(self, request):
+        return super().has_add_permission(request) and not self.model.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False

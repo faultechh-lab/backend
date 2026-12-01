@@ -22,4 +22,4 @@ RUN SECRET_KEY=build-key DATABASE_URL=sqlite:///dummy.db python manage.py collec
 
 EXPOSE 8000
 
-CMD ["gunicorn", "backend.wsgi:application", "--bind", "0.0.0.0:8000"]
+CMD ["sh", "-c", "python manage.py migrate --noinput && exec gunicorn backend.wsgi:application --bind 0.0.0.0:8000"]

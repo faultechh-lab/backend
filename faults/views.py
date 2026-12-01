@@ -57,13 +57,15 @@ from .serializers import (
     FavoriteModelCreateSerialier,
     FavoriteFaultCodeSerializer,
     FavoriteFaultCodeCreateSerialier,
-    SearchFaultCodesSerializer
+    SearchFaultCodesSerializer,
+    TrialFaultCodeSearchSerializer,
 )
 from rest_framework import status
 from django.utils import translation
 from django.db.models import Q
 from .services import clone_model_with_children, clone_brand_with_children
 from .translation_cache import get_all_completed_translations
+from .trial_quota import trial_model_quota
 import re
 
 from rest_framework.decorators import api_view, permission_classes
@@ -166,7 +168,7 @@ class FaultCodesAccessAuditMixin:
 
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)
-        if response.status_code in (200, 401, 403, 500):
+        if response.status_code in (200, 401, 403, 429, 500):
             count = len(response.data) if response.status_code == 200 and isinstance(response.data, list) else 0
             self._audit_access(request, response.status_code, count)
         return response
@@ -220,6 +222,14 @@ class FaultCodesAccessAuditMixin:
             logger.exception('Could not record fault codes access')
 
 
+class TrialFaultCodeQuotaView(APIView):
+    permission_classes = [HasPremiumContentAccess]
+
+    def get(self, request):
+        quota = trial_model_quota(request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT, headers=quota.headers if quota else None)
+
+
 class FaultCodesListView(FaultCodesAccessAuditMixin, APIView):
     permission_classes = [HasPremiumContentAccess]
 
@@ -228,17 +238,34 @@ class FaultCodesListView(FaultCodesAccessAuditMixin, APIView):
         translation.activate(lang)
         request.LANGUAGE_CODE = lang
 
-        id = request.query_params.get('model_id')
-        # DB'den verileri çek (sıralamayı Python tarafında yapacağız)
-        queryset = FaultCodes.objects.filter(active=True,model_id=id)
+        if request.method == 'HEAD':
+            return Response(status=status.HTTP_200_OK)
 
-        # Python tarafında doğal sıralama (Natural Sort)
-        # Bu sayede F1, F2, F10, F11 gibi sıralama düzgün çalışır
-        # FL1 gibi farklı prefixleri de destekler
-        sorted_queryset = sorted(queryset, key=lambda x: natural_sort_key(x.code))
+        try:
+            model_id = int(request.query_params.get('model_id', ''))
+        except (ValueError, TypeError):
+            return Response([], status=status.HTTP_200_OK)
+        if model_id <= 0:
+            return Response([], status=status.HTTP_200_OK)
 
-        serializer = FaultCodesSerializer(sorted_queryset, many=True,context={'request':request})
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        queryset = FaultCodes.objects.filter(active=True, model_id=model_id, model__active=True)
+        records = sorted(queryset, key=lambda fault: natural_sort_key(fault.code))
+        data = FaultCodesSerializer(records, many=True, context={'request': request}).data
+
+        quota = trial_model_quota(request.user, model_id if records else None)
+        if quota and not quota.allowed:
+            return Response(
+                {
+                    'code': 'trial_model_limit_reached',
+                    'detail': 'Your trial model allowance resets at midnight (Türkiye time).',
+                    'remaining': quota.remaining,
+                    'resets_at': quota.resets_at.isoformat(),
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers=quota.headers,
+            )
+        return Response(data, headers=quota.headers if quota else None)
+
 
 
 class ParameterListView(APIView):
@@ -390,6 +417,11 @@ class FavoriteFaultCodeView(APIView):
         request.LANGUAGE_CODE = lang
 
         queryset = FavoriteFaultCode.objects.filter(user=request.user)
+        quota = trial_model_quota(request.user)
+        if quota:
+            queryset = queryset.filter(
+                fault__active=True, fault__model__active=True, fault__model_id__in=quota.model_ids,
+            )
         serializer = FavoriteFaultCodeSerializer(queryset, many=True,context={'request':request})
         return Response(serializer.data, status=status.HTTP_200_OK)
     def post(self, request):
@@ -421,8 +453,10 @@ class SearchFaultCodesAPIView(FaultCodesAccessAuditMixin, APIView):
             limit = 25
         limit = max(1, min(limit, 125))
 
+        quota = trial_model_quota(request.user)
+        headers = quota.headers if quota else None
         if not search or len(search.strip()) < 2:
-            return Response([], status=status.HTTP_200_OK)
+            return Response([], headers=headers)
 
         queryset = FaultCodes.objects.select_related('brand', 'model', 'category').filter(active=True)
 
@@ -436,8 +470,12 @@ class SearchFaultCodesAPIView(FaultCodesAccessAuditMixin, APIView):
             )
 
 
-        serializer = SearchFaultCodesSerializer(queryset.order_by('code')[:limit], many=True, context={'request':request})
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        serializer_class = SearchFaultCodesSerializer
+        if quota:
+            queryset = queryset.filter(model__active=True)
+            serializer_class = TrialFaultCodeSearchSerializer
+        serializer = serializer_class(queryset.order_by('code', 'pk')[:limit], many=True, context={'request': request})
+        return Response(serializer.data, headers=headers)
 
 
 

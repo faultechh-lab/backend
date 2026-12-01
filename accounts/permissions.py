@@ -3,7 +3,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission
 
 from .models import Company, DefinedDevice, MembershipChoices, PlanType
-from .trial_access import TRIAL_DURATION
+from .trial_access import is_active_trial
 
 
 class HasPremiumContentAccess(BasePermission):
@@ -27,11 +27,7 @@ class HasPremiumContentAccess(BasePermission):
                 expires_at = user.membership_expires_at
             allowed = bool(expires_at and now < expires_at)
         else:
-            start = user.trial_started_at
-            allowed = bool(
-                user.membership_status == MembershipChoices.FREE
-                and user.has_used_trial and start and start <= now < start + TRIAL_DURATION
-            )
+            allowed = is_active_trial(user, now)
         if not allowed:
             raise PermissionDenied({
                 'detail': 'An active premium membership or trial is required.',

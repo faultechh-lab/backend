@@ -1,3 +1,4 @@
+from django.core.validators import MinValueValidator
 from django.db import models
 from PIL import Image, ImageSequence, UnidentifiedImageError
 from io import BytesIO
@@ -456,3 +457,41 @@ class FavoriteFaultCode(models.Model):
         unique_together = ('user', 'fault')
         verbose_name = '21-Favori Hata Kodu'
         verbose_name_plural = '21-Favori Hata Kodları'
+
+
+class TrialFaultCodeDailyUsage(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    day = models.DateField()
+    model_ids = models.JSONField(default=list)
+    revision = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('user', 'day'), name='unique_trial_fault_usage_day'),
+        ]
+
+
+
+class TrialModelQuotaSetting(models.Model):
+    DEFAULT_DAILY_LIMIT = 20
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    daily_model_limit = models.PositiveSmallIntegerField(
+        'Günlük model kotası',
+        default=DEFAULT_DAILY_LIMIT,
+        validators=[MinValueValidator(1)],
+        help_text='Aktif denemedeki bir hesabın bir günde açabileceği farklı model sayısı.',
+    )
+
+    class Meta:
+        verbose_name = 'Deneme Model Kotası'
+        verbose_name_plural = 'Deneme Model Kotası'
+        constraints = [
+            models.CheckConstraint(condition=models.Q(id=1), name='only_one_trial_model_quota_setting'),
+            models.CheckConstraint(
+                condition=models.Q(daily_model_limit__gte=1), name='trial_model_daily_limit_positive',
+            ),
+        ]
+
+    def __str__(self):
+        return self._meta.verbose_name
