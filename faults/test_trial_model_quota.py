@@ -156,3 +156,40 @@ class TrialModelQuotaTests(TestCase):
         self.assertEqual(metadata['X-Trial-Model-Limit'], '30')
         self.assertEqual(metadata['X-Trial-Model-Remaining'], '29')
         self.assertEqual(self.open_model(self.models[1])['X-Trial-Model-Remaining'], '28')
+
+
+    @patch('faults.trial_quota.timezone.now')
+    def test_admin_can_search_and_read_daily_model_usage(self, now):
+        now.return_value = self.now
+        self.assertEqual(self.open_model(self.models[0]).status_code, 200)
+        current = TrialFaultCodeDailyUsage.objects.get(user=self.user)
+        past = TrialFaultCodeDailyUsage.objects.create(
+            user=self.user, day=current.day - timedelta(days=1), model_ids=[self.models[1].pk],
+        )
+        other_user = User.objects.create_user(username='other-quota-user', email='other@example.com')
+        TrialFaultCodeDailyUsage.objects.create(user=other_user, day=current.day, model_ids=[self.models[2].pk])
+
+        admin_user = User.objects.create_superuser(
+            username='usage-admin', email='usage-admin@example.com', password='test-admin-password',
+        )
+        admin = Client()
+        admin.force_login(admin_user)
+        changelist = reverse('admin:faults_trialfaultcodedailyusage_changelist')
+        for search in (self.user.username, self.user.email):
+            response = admin.get(changelist, {'q': search})
+            self.assertEqual(response.status_code, 200)
+            table = response.context['cl']
+            self.assertEqual([obj.pk for obj in table.result_list], [current.pk, past.pk])
+            self.assertEqual(table.model_admin.used_models(table.result_list[0]), 1)
+            self.assertEqual(table.model_admin.remaining_today(table.result_list[0]), 19)
+            self.assertIsNone(table.model_admin.remaining_today(table.result_list[1]))
+
+        detail = reverse('admin:faults_trialfaultcodedailyusage_change', args=[current.pk])
+        self.assertContains(admin.get(detail), f'{self.brand.name} · {self.models[0].name}')
+        self.assertEqual(admin.post(detail, {'day': '2025-01-01', '_save': 'Save'}).status_code, 403)
+        add = reverse('admin:faults_trialfaultcodedailyusage_add')
+        delete = reverse('admin:faults_trialfaultcodedailyusage_delete', args=[current.pk])
+        self.assertEqual(admin.get(add).status_code, 403)
+        self.assertEqual(admin.get(delete).status_code, 403)
+        current.refresh_from_db()
+        self.assertEqual(current.model_ids, [self.models[0].pk])

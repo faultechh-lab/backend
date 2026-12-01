@@ -32,6 +32,13 @@ class TrialModelQuota:
         }
 
 
+def get_trial_model_daily_limit():
+    return (
+        TrialModelQuotaSetting.objects.filter(pk=1).values_list('daily_model_limit', flat=True).first()
+        or TrialModelQuotaSetting.DEFAULT_DAILY_LIMIT
+    )
+
+
 def trial_model_quota(user, model_id=None):
     now = timezone.now()
     if user.is_staff or not is_active_trial(user, now):
@@ -39,10 +46,7 @@ def trial_model_quota(user, model_id=None):
 
     day = timezone.localdate(now, QUOTA_TIMEZONE)
     resets_at = datetime.combine(day + timedelta(days=1), time.min, QUOTA_TIMEZONE)
-    limit = (
-        TrialModelQuotaSetting.objects.filter(pk=1).values_list('daily_model_limit', flat=True).first()
-        or TrialModelQuotaSetting.DEFAULT_DAILY_LIMIT
-    )
+    limit = get_trial_model_daily_limit()
     usage_for_day = TrialFaultCodeDailyUsage.objects.filter(user=user, day=day)
     if model_id is None:
         model_ids = usage_for_day.values_list('model_ids', flat=True).first() or []

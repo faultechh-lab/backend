@@ -466,10 +466,14 @@ class TrialFaultCodeDailyUsage(models.Model):
     revision = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
+        verbose_name = 'Günlük Deneme Kota Kullanımı'
+        verbose_name_plural = 'Günlük Deneme Kota Kullanımı'
         constraints = [
             models.UniqueConstraint(fields=('user', 'day'), name='unique_trial_fault_usage_day'),
         ]
 
+    def __str__(self):
+        return f'{self.user} · {self.day:%d.%m.%Y}'
 
 
 class TrialModelQuotaSetting(models.Model):

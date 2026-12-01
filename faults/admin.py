@@ -1,8 +1,13 @@
 from django.contrib import admin
+from django.db.models import Value
+from django.utils import timezone
+from django.utils.html import format_html_join
 from modeltranslation.admin import TranslationAdmin
 from import_export.admin import ImportExportModelAdmin
 from import_export import resources, fields, widgets
 
+from accounts.trial_access import is_active_trial
+from .trial_quota import QUOTA_TIMEZONE, get_trial_model_daily_limit
 from .models import (
     Category,
     Brand,
@@ -27,6 +32,7 @@ from .models import (
     FavoriteBrand,
     FavoriteModel,
     FavoriteFaultCode,
+    TrialFaultCodeDailyUsage,
     TrialModelQuotaSetting,
 )
 
@@ -249,6 +255,61 @@ class TrialModelQuotaSettingAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return super().has_add_permission(request) and not self.model.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+
+@admin.register(TrialFaultCodeDailyUsage)
+class TrialFaultCodeDailyUsageAdmin(admin.ModelAdmin):
+    list_display = ('user', 'user_email', 'day', 'used_models', 'remaining_today')
+    list_select_related = ('user',)
+    search_fields = ('user__username', 'user__email')
+    list_filter = ('day',)
+    date_hierarchy = 'day'
+    ordering = ('-day', '-pk')
+    fields = ('user', 'user_email', 'day', 'used_models', 'remaining_today', 'opened_models')
+    readonly_fields = fields
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).annotate(
+            quota_limit=Value(get_trial_model_daily_limit()),
+            quota_checked_at=Value(timezone.now()),
+        )
+
+    @admin.display(description='E-posta', ordering='user__email')
+    def user_email(self, obj):
+        return obj.user.email
+
+    @admin.display(description='Kullanılan model')
+    def used_models(self, obj):
+        return len(obj.model_ids)
+
+    @admin.display(description='Bugün kalan')
+    def remaining_today(self, obj):
+        now = obj.quota_checked_at
+        if obj.day != timezone.localdate(now, QUOTA_TIMEZONE) or not is_active_trial(obj.user, now):
+            return None
+        return max(0, obj.quota_limit - self.used_models(obj))
+
+    @admin.display(description='Açılan modeller')
+    def opened_models(self, obj):
+        models_by_id = Model.objects.select_related('brand').in_bulk(obj.model_ids)
+
+        def label(model_id):
+            model = models_by_id.get(model_id)
+            if model is None:
+                return f'Model #{model_id} (kaldırılmış)'
+            return f'{model.brand.name} · {model.name}' if model.brand else model.name
+
+        return format_html_join('', '<div>{}</div>', ((label(model_id),) for model_id in obj.model_ids))
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
 
     def has_delete_permission(self, request, obj=None):
         return False
