@@ -4,10 +4,15 @@ from django.utils.translation import gettext_lazy as _
 from import_export.admin import ImportExportModelAdmin
 from .models import User,DefinedDevice,DeviceRenewal,Company,AuditLog,ExpoPushToken,FCMPushToken,MembershipHistory
 from django.contrib.auth.admin import UserAdmin
+from .membership_audit import membership_audit_context
 
 # Register your models here.
 
 class CustomUserAdmin(ImportExportModelAdmin, UserAdmin):
+    def save_model(self, request, obj, form, change):
+        with membership_audit_context(request, 'django_admin'):
+            return super().save_model(request, obj, form, change)
+
     list_display = (
         'username', 'email', 'first_name', 'last_name', 'is_verified',
         'membership_status', 'membership_type', 'is_staff', 'has_used_trial', 'renewal_count', 'avatar_thumb'
@@ -50,6 +55,10 @@ class CustomDeviceRenewalAdmin(ImportExportModelAdmin):
     readonly_fields = ('created_at',)
 
 class CompanyAdmin(ImportExportModelAdmin):
+    def save_model(self, request, obj, form, change):
+        with membership_audit_context(request, 'django_admin'):
+            return super().save_model(request, obj, form, change)
+
     list_display = ('service_name', 'user', 'max_users','membership_created_at','membership_expires_at', 'first_membership_date', 'renewal_count', 'created_at','password' )
     search_fields = ('service_name', 'user__username', 'user__phone_number')
     readonly_fields = ('id','created_at', )
@@ -63,7 +72,10 @@ class AuditLogAdmin(ImportExportModelAdmin):
     list_display = ('user', 'user_email', 'action', 'ip_address', 'created_at', 'short_details')
     list_select_related = ('user',)
     list_filter = ('action', 'created_at')
-    search_fields = ('user__username', 'user__email', 'ip_address', 'action')
+    search_fields = (
+        'user__username', 'user__email', 'ip_address', 'action',
+        'details__actor_username', 'details__company_name',
+    )
     readonly_fields = ('user', 'action', 'ip_address', 'user_agent', 'details', 'created_at')
     date_hierarchy = 'created_at'
     

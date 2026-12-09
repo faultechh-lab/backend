@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from django.utils.translation import gettext_lazy as _ 
 import secrets
 from django.conf import settings
+from .membership_audit import audit_membership_save
 
 
 
@@ -163,6 +164,7 @@ class User(AbstractUser):
         )
         return timezone.now() > expiration_time
 
+    @audit_membership_save('user')
     def save(self, *args, **kwargs):
         if self.membership_status == MembershipChoices.PREMIUM:
             self.has_used_trial = True
@@ -219,6 +221,7 @@ class Company(models.Model):
     first_membership_date = models.DateTimeField(blank=True, null=True, verbose_name='İlk Üyelik Tarihi')
     renewal_count = models.PositiveIntegerField(default=0, verbose_name='Yenileme Sayısı')
     
+    @audit_membership_save('company')
     def save(self, *args, **kwargs):
         is_new = self._state.adding
         membership_changed = False
@@ -382,6 +385,9 @@ class AuditLog(models.Model):
         PROFILE_UPDATE = 'PROFILE_UPDATE', _('Profile Update')
         FAILED_LOGIN = 'FAILED_LOGIN', _('Failed Login')
         FAULT_CODES_ACCESS = 'FAULT_CODES_ACCESS', _('Fault Codes Access')
+        PREMIUM_ACTIVATED = 'PREMIUM_ACTIVATED', 'Premium üyelik başlatıldı'
+        MEMBERSHIP_EXTENDED = 'MEMBERSHIP_EXTENDED', 'Üyelik uzatıldı'
+        MEMBERSHIP_RENEWED = 'MEMBERSHIP_RENEWED', 'Üyelik yenilendi'
     
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='audit_logs', null=True, blank=True)
     action = models.CharField(max_length=50, choices=ActionChoices.choices)

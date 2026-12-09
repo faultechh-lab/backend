@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from .membership_audit import MembershipAuditSerializerMixin
 from django.contrib.auth.password_validation import validate_password
 from .models import User,DeviceRenewal,DefinedDevice,Company,AuditLog,ExpoPushToken, PlanType, MembershipChoices
 from .models import FCMPushToken
@@ -304,7 +305,9 @@ class PasswordChangeSerializer(serializers.Serializer):
 
 
 
-class CompanySerializer(serializers.ModelSerializer):
+class CompanySerializer(MembershipAuditSerializerMixin, serializers.ModelSerializer):
+    membership_audit_source = 'company_api'
+
     username = serializers.CharField(source='user.username')
     
     class Meta:

@@ -19,7 +19,7 @@ def get_user_agent(request):
     return request.META.get('HTTP_USER_AGENT', '')
 
 
-def create_audit_log(user, action, request=None, details=None):
+def create_audit_log(user, action, request=None, details=None, *, using=None):
     """
     Audit log kaydı oluştur
     
@@ -41,7 +41,7 @@ def create_audit_log(user, action, request=None, details=None):
         ip_address = get_client_ip(request)
         user_agent = get_user_agent(request)
     
-    return AuditLog.objects.create(
+    return AuditLog.objects.db_manager(using).create(
         user=user,
         action=action,
         ip_address=ip_address,

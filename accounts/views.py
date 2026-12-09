@@ -30,6 +30,7 @@ from rest_framework import permissions,viewsets,serializers
 from rest_framework.authtoken.models import Token
 from django.utils import translation
 from django.utils.translation import gettext as _
+from .membership_audit import membership_audit_context
 from .utils import send_welcome_email, send_password_reset_email, send_device_renewals_email, send_new_device_email, create_audit_log
 from django.shortcuts import get_object_or_404
 from django.contrib.auth.models import update_last_login
@@ -573,10 +574,9 @@ class CompanyCreateView(APIView):
             user = serializer.validated_data['user']
             user.membership_type = PlanType.TEAM
             user.membership_status = MembershipChoices.PREMIUM
-            user.save(update_fields=['membership_type', 'membership_status'])
-
-            # Şirketi oluştur
-            company = serializer.save()
+            with transaction.atomic(), membership_audit_context(request, 'company_api'):
+                user.save(update_fields=['membership_type', 'membership_status'])
+                company = serializer.save()
 
             # Şirket sahibi otomatik olarak şirkete katılsın (DefinedDevice oluştur)
             try:
@@ -622,12 +622,11 @@ class CompanyUpdateView(APIView):
             return Response({'detail': _('Company not found')}, status=status.HTTP_404_NOT_FOUND)
         serializer = CompanySerializer(company, data=request.data, context={'request': request}, partial=True)
         if serializer.is_valid():
-            if 'membership_expires_at' in serializer.validated_data:
-                users = User.objects.filter(user_defined_devices__company=company)
-                users.update(
-                    membership_expires_at=serializer.validated_data['membership_expires_at'],
-                )
-            serializer.save()
+            with transaction.atomic():
+                serializer.save()
+                if 'membership_expires_at' in serializer.validated_data:
+                    users = User.objects.filter(user_defined_devices__company=company)
+                    users.update(membership_expires_at=serializer.validated_data['membership_expires_at'])
             return Response({'detail': _('Company updated successfully'),'company':serializer.data}, status=status.HTTP_200_OK)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -682,9 +681,9 @@ class DefinedDeviceCreateView(APIView):
             user.membership_type = company.user.membership_type
             user.membership_expires_at = company.user.membership_expires_at
             user.membership_created_at = company.user.membership_created_at
-            user.save(update_fields=['membership_type', 'membership_status','membership_expires_at','membership_created_at'])
-
-            serializer.save(device_id=user.device_id)
+            with transaction.atomic(), membership_audit_context(request, 'company_device_assignment'):
+                user.save(update_fields=['membership_type', 'membership_status', 'membership_expires_at', 'membership_created_at'])
+                serializer.save(device_id=user.device_id)
             return Response({'detail': _('Defined device created successfully'),'defined_device':serializer.data}, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 

@@ -1,6 +1,8 @@
 from rest_framework import serializers
 from .models import OnboardModel
 from accounts.models import User,Company,DefinedDevice,DeviceRenewal,MembershipHistory
+from accounts.membership_audit import MembershipAuditSerializerMixin
+from django.db import transaction
 from faults.models import (Category,Brand,Model,FaultCodes,SparePartImage,Parameter,ParameterImage,BoilerCardRepairImage,
                             BoilerCardRepair,BoilerPartImage,BoilerPart,Video,RoomTermostat,
                             RoomTermostatImage,BoilerWorkingPrinciple,InstrumentUsage,SparePartsDefinitions,
@@ -20,7 +22,7 @@ class OnboardSerializer(serializers.ModelSerializer):
         model = OnboardModel
         fields ='__all__'
 
-class UserSerializer(serializers.ModelSerializer):
+class UserSerializer(MembershipAuditSerializerMixin, serializers.ModelSerializer):
     platform = serializers.SerializerMethodField()
     class Meta:
         model = User
@@ -33,7 +35,7 @@ class UserSerializer(serializers.ModelSerializer):
         token = FCMPushToken.objects.filter(user=obj).order_by('-updated_at').first()
         return token.platform if token else None
 
-class CompanySerializer(serializers.ModelSerializer):
+class CompanySerializer(MembershipAuditSerializerMixin, serializers.ModelSerializer):
     class Meta:
         model = Company
         fields ='__all__'
@@ -242,7 +244,8 @@ class ProductSerializer(serializers.ModelSerializer):
         model = Product
         fields = '__all__'
 
-class OrderNotificationSerializer(serializers.ModelSerializer):
+class OrderNotificationSerializer(MembershipAuditSerializerMixin, serializers.ModelSerializer):
+    membership_audit_source = 'order_confirmation'
     username = serializers.CharField(source='user.username', read_only=True)
     avatar = serializers.ImageField(source='user.avatar', read_only=True)
     company = serializers.CharField(source='user.company', read_only=True)
@@ -272,29 +275,18 @@ class OrderNotificationSerializer(serializers.ModelSerializer):
             return value
         return mapping.get(str(value), value)
 
+    @transaction.atomic
     def update(self, instance, validated_data):
-        # Map incoming TR label to internal code if needed
-        incoming_status = validated_data.get('status', None)
-        if incoming_status is not None:
-            normalized = self._normalize_status(incoming_status)
-            validated_data['status'] = normalized
-
-        prev_status = instance.status
+        instance = OrderNotification.objects.select_for_update().get(pk=instance.pk)
+        previous_status = instance.status
         instance = super().update(instance, validated_data)
 
-        # If status moved to COMPLETED, grant membership
-        if incoming_status is not None:
-            try:
-                new_status = validated_data.get('status', instance.status)
-                if new_status == OrderStatus.COMPLETED and prev_status != OrderStatus.COMPLETED:
-                    now = timezone.now()
-                    user = instance.user
-                    user.membership_status = MembershipChoices.PREMIUM
-                    user.membership_created_at = now
-                    user.membership_expires_at = now + timedelta(days=365)
-                    user.save(update_fields=['membership_status','membership_created_at','membership_expires_at'])
-            except Exception:
-                # Do not block the update if membership update fails
-                pass
+        if instance.status == OrderStatus.COMPLETED and previous_status != OrderStatus.COMPLETED:
+            now = timezone.now()
+            user = User.objects.select_for_update().get(pk=instance.user_id)
+            user.membership_status = MembershipChoices.PREMIUM
+            user.membership_created_at = now
+            user.membership_expires_at = now + timedelta(days=365)
+            user.save(update_fields=['membership_status', 'membership_created_at', 'membership_expires_at'])
 
         return instance
