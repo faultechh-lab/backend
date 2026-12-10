@@ -206,6 +206,17 @@ class User(AbstractUser):
             )
 
 
+class TrialUsageIdentity(models.Model):
+    class Kind(models.TextChoices):
+        EMAIL = 'email', 'E-posta'
+        DEVICE = 'device', 'Cihaz'
+
+    kind = models.CharField(max_length=6, choices=Kind.choices)
+    digest = models.CharField(max_length=64, unique=True)
+    first_used_at = models.DateTimeField()
+
+
+
 class Company(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='companies')

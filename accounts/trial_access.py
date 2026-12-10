@@ -1,8 +1,10 @@
 from datetime import timedelta
 
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from .models import User, MembershipChoices
+from .models import MembershipChoices, TrialUsageIdentity, User
+from .trial_identity import trial_identity_digests
 
 
 TRIAL_DURATION = timedelta(days=3)
@@ -16,14 +18,49 @@ def is_active_trial(user, now):
     )
 
 
+def _claim_trial_identities(digests, started_at):
+    matches = TrialUsageIdentity.objects.filter(digest__in=digests.values())
+    if matches.exists():
+        return False
+
+    try:
+        with transaction.atomic():
+            TrialUsageIdentity.objects.bulk_create([
+                TrialUsageIdentity(kind=kind, digest=digest, first_used_at=started_at)
+                for kind, digest in digests.items()
+            ])
+    except IntegrityError:
+        # Another account may have claimed one identity between the check and insert.
+        if matches.exists():
+            return False
+        raise
+    return True
+
+
 def ensure_trial(user):
-    """Start an unused free account's trial once, using the server clock."""
-    user.refresh_from_db(fields=['membership_status', 'first_membership_date', 'renewal_count', 'has_used_trial', 'trial_started_at'])
-    if user.membership_status == MembershipChoices.PREMIUM or user.first_membership_date or user.renewal_count:
-        User.objects.filter(pk=user.pk, has_used_trial=False).update(has_used_trial=True)
-    elif user.membership_status == MembershipChoices.FREE:
-        User.objects.filter(pk=user.pk, has_used_trial=False, trial_started_at__isnull=True).update(
-            has_used_trial=True, trial_started_at=timezone.now()
-        )
-    user.refresh_from_db(fields=['has_used_trial', 'trial_started_at'])
+    """Claim both trial identifiers and start the account's trial in one transaction."""
+    with transaction.atomic():
+        account = User.objects.select_for_update().only(
+            'membership_status', 'first_membership_date', 'renewal_count',
+            'has_used_trial', 'trial_started_at', 'email', 'device_id',
+        ).get(pk=user.pk)
+
+        if not account.has_used_trial:
+            updates = {}
+            if account.membership_status == MembershipChoices.PREMIUM or account.first_membership_date or account.renewal_count:
+                updates = {'has_used_trial': True}
+            elif account.membership_status == MembershipChoices.FREE and account.trial_started_at is None:
+                digests = trial_identity_digests(account.email, account.device_id)
+                if len(digests) == 2:
+                    started_at = timezone.now()
+                    updates = {'has_used_trial': True}
+                    if _claim_trial_identities(digests, started_at):
+                        updates['trial_started_at'] = started_at
+            if updates:
+                User.objects.filter(pk=account.pk).update(**updates)
+                for field, value in updates.items():
+                    setattr(account, field, value)
+
+        user.has_used_trial = account.has_used_trial
+        user.trial_started_at = account.trial_started_at
     return user
