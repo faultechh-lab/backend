@@ -1,0 +1,10 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<p>E-posta veya cihaz kimliğiyle sorgulayabilirsiniz. İkisini birlikte girerseniz her ikisi ayrı ayrı kontrol edilir.</p>
+<form method="post" autocomplete="off">
+  {% csrf_token %}
+  {{ form.as_p }}
+  <input type="submit" value="Sorgula">
+</form>
+{% if report %}<h2>Sorgu sonucu</h2>{{ report }}{% endif %}
+{% endblock %}

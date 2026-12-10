@@ -207,6 +207,10 @@ class User(AbstractUser):
 
 
 class TrialUsageIdentity(models.Model):
+    class Meta:
+        verbose_name = "Deneme kullanım kaydı"
+        verbose_name_plural = "Deneme Kullanım Geçmişi"
+
     class Kind(models.TextChoices):
         EMAIL = 'email', 'E-posta'
         DEVICE = 'device', 'Cihaz'

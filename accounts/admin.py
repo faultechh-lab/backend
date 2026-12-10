@@ -6,7 +6,8 @@ from .models import User,DefinedDevice,DeviceRenewal,Company,AuditLog,ExpoPushTo
 from django.contrib.auth.admin import UserAdmin
 from .membership_audit import membership_audit_context
 
-# Register your models here.
+from .trial_admin import trial_report
+
 
 class CustomUserAdmin(ImportExportModelAdmin, UserAdmin):
     def save_model(self, request, obj, form, change):
@@ -19,7 +20,17 @@ class CustomUserAdmin(ImportExportModelAdmin, UserAdmin):
     )
     list_filter = ('is_staff', 'is_superuser', 'is_active', 'is_verified', 'membership_status', 'membership_type')
     search_fields = ('username', 'email', 'first_name', 'last_name', 'phone_number')
-    readonly_fields = ('id', 'avatar_thumb')
+    readonly_fields = ('id', 'avatar_thumb', 'trial_usage_report')
+
+    def get_fieldsets(self, request, obj=None):
+        fields = super().get_fieldsets(request, obj)
+        if obj and request.user.has_perm('accounts.view_trialusageidentity'):
+            return (*fields, ('Deneme Kullanım Geçmişi', {'fields': ('trial_usage_report',)}))
+        return fields
+
+    @admin.display(description='Deneme kontrolü')
+    def trial_usage_report(self, obj):
+        return trial_report(obj.email, obj.device_id, account=obj)
 
     fieldsets = (
         (None, {'fields': ('username', 'password','id')}),

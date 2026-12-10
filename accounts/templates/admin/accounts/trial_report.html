@@ -1,0 +1,12 @@
+<table>
+  <thead><tr><th>Kontrol</th><th>Durum</th><th>İlk kullanım</th></tr></thead>
+  <tbody>
+  {% for label, supplied, used_at in rows %}
+    <tr><th>{{ label }}</th>
+      <td>{% if not supplied %}Bilgi eksik{% elif used_at %}Daha önce kullanılmış{% else %}Kullanım kaydı yok{% endif %}</td>
+      <td>{{ used_at|date:"d.m.Y H:i"|default:"—" }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p><strong>Yeni deneme hakkı</strong> — {{ result }}</p>
