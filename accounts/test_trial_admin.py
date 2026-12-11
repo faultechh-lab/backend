@@ -14,22 +14,43 @@ class TrialAdminTests(TestCase):
         self.user = User.objects.create_user(username="sample", email="sample@example.org", device_id="Device1")
         self.detail = reverse("admin:accounts_user_change", args=[self.user.pk])
 
-    def test_deleted_account_matches_either_identifier(self):
+    def test_list_displays_used_identities_and_filters(self):
+        ensure_trial(self.user)
+        response = self.client.get(self.url)
+        self.assertContains(response, "sample@example.org")
+        self.assertContains(response, "Device1")
+        self.assertContains(response, ">sample<")
+        self.assertNotContains(response, "Sorgula")
+        self.assertEqual(response.context["cl"].result_count, 2)
+        response = self.client.get(self.url, {"kind__exact": "device"})
+        self.assertContains(response, "Device1")
+        self.assertNotContains(response, "sample@example.org")
+
+    def test_deleted_account_is_not_attributed_to_replacement(self):
         ensure_trial(self.user)
         digest = TrialUsageIdentity.objects.first().digest
         self.user.delete()
-        for email, device in [("Sample@example.org", "other"), ("new@example.org", "device1")]:
-            response = self.client.post(self.url, {"email": email, "device_id": device})
-            self.assertContains(response, "Daha önce kullanılmış", count=1)
-            self.assertContains(response, "Kullanım kaydı yok", count=1)
-            self.assertContains(response, "Yok. E-posta veya cihaz")
-            self.assertNotContains(response, digest)
-        self.assertEqual(TrialUsageIdentity.objects.count(), 2)
+        replacement = User.objects.create_user(username="replacement", email="sample@example.org", device_id="Device1")
+        ensure_trial(replacement)
+        response = self.client.get(self.url)
+        self.assertContains(response, "Hesap eşleşmedi", count=2)
+        self.assertNotContains(response, "replacement")
+        self.assertNotContains(response, digest)
+        self.assertNotContains(response, "sample@example.org")
 
-    def test_incomplete_and_fresh_search_are_read_only(self):
-        self.assertContains(self.client.get(self.url), "Sorgula")
-        self.assertContains(self.client.post(self.url, {"device_id": "unknown"}), "Belirlenemedi")
-        self.assertContains(self.client.post(self.url, {"email": "x@example.org", "device_id": "unknown"}), "E-posta ve cihaz uygun")
+    def test_history_permission_alone_does_not_show_user_details(self):
+        ensure_trial(self.user)
+        self.user.is_staff = True
+        self.user.save()
+        self.user.user_permissions.add(Permission.objects.get(codename="view_trialusageidentity"))
+        self.client.force_login(self.user)
+        response = self.client.get(self.url)
+        self.assertEqual(response.context["cl"].result_count, 2)
+        self.assertNotContains(response, "sample@example.org")
+        self.assertNotContains(response, "Device1")
+
+    def test_empty_list_and_user_details_do_not_start_trial(self):
+        self.assertEqual(self.client.get(self.url).context["cl"].result_count, 0)
         self.assertContains(self.client.get(self.detail), "Var.")
         self.assertFalse(TrialUsageIdentity.objects.exists())
 
@@ -44,5 +65,5 @@ class TrialAdminTests(TestCase):
         self.user.save()
         self.user.user_permissions.add(Permission.objects.get(codename="view_user", content_type__app_label="accounts"))
         self.client.force_login(self.user)
-        self.assertEqual(self.client.post(self.url, {"device_id": "unknown"}).status_code, 403)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
         self.assertNotContains(self.client.get(self.detail), "Deneme kontrolü")
