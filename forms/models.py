@@ -42,6 +42,8 @@ class Form(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='forms')
     title = models.CharField(max_length=100,verbose_name='Başlık')
     message = models.TextField(verbose_name='Mesaj')
+    reply = models.TextField(blank=True, default='', editable=False)
+    replied_at = models.DateTimeField(null=True, blank=True, editable=False)
     verified = models.BooleanField(default=False,verbose_name='Onaylandı mı?')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

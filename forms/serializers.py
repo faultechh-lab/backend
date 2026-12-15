@@ -17,7 +17,15 @@ class FormSerializer(serializers.ModelSerializer):
     user = UserSerializer(read_only=True)
     class Meta:
         model = Form
+        exclude = ('reply', 'replied_at')
+
+class MyFormSerializer(FormSerializer):
+    class Meta:
+        model = Form
         fields = '__all__'
+
+class FormReplySerializer(serializers.Serializer):
+    reply = serializers.CharField(max_length=5000)
 
 class ReportSerializer(serializers.ModelSerializer):
     class Meta:

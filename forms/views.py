@@ -1,4 +1,5 @@
-from django.shortcuts import render
+from django.shortcuts import get_object_or_404
+from .serializers import MyFormSerializer
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, permissions
@@ -32,8 +33,15 @@ class FormMyListView(APIView):
         queryset = Form.objects.filter(user=request.user).order_by('-created_at')
         paginator = FormPagination()
         page = paginator.paginate_queryset(queryset, request)
-        serializer = FormSerializer(page, many=True)
+        serializer = MyFormSerializer(page, many=True, context={'request': request})
         return paginator.get_paginated_response(serializer.data)
+
+class FormMyDetailView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, pk):
+        form = get_object_or_404(Form, pk=pk, user=request.user)
+        return Response(MyFormSerializer(form, context={'request': request}).data)
 
 class FormCreateView(APIView):
     permission_classes = [permissions.IsAuthenticated]

@@ -4,7 +4,7 @@ from .views import (
     ConfigView,UserView,UserListView,CompanyView,DefinedDeviceView,DeviceRenewalView,AdminLoginView,
     CategoryView,BrandView,ModelView,FaultCodesView,ParameterView,BoilerPartView,BoilerCardRepairView,
     BoilerWorkingPrincipleView,VideoView,RoomTermostatView,InstrumentUsageView,SparePartsDefinitionsView,
-    BoilerRepairGuideView,BoilerBoardRepairerView,FormView,NewsView,NotificationView,ProductView,OrderNotificationView,
+    BoilerRepairGuideView,BoilerBoardRepairerView,FormView,FormReplyView,NewsView,NotificationView,ProductView,OrderNotificationView,
     ExpoPushSendView, FCMSendView, MembershipHistoryView
 )
 
@@ -41,6 +41,7 @@ urlpatterns=[
     path('boiler-board-repairer/', BoilerBoardRepairerView.as_view(), name='boiler-board-repairer'),
 
     path('forms/', FormView.as_view(), name='form-list'),
+    path('forms/<int:pk>/reply/', FormReplyView.as_view(), name='admin-form-reply'),
     path('news/', NewsView.as_view(), name='news-list'),
     path('notification/', NotificationView.as_view(), name='notification-list'),
     path('notification/<int:id>/', NotificationView.as_view(), name='notification-delete'),

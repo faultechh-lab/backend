@@ -1,4 +1,4 @@
-from django.shortcuts import render
+from django.shortcuts import get_object_or_404
 from .serializers import NotificationSerializer
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -22,7 +22,7 @@ class NotificationCreateView(APIView):
 
 class NotificationDeleteView(APIView):
     def delete(self, request, pk):
-        notification = Notification.objects.get(pk=pk)
+        notification = get_object_or_404(Notification, pk=pk, user=request.user)
         notification.delete()
         return Response({"message": "Notification deleted successfully"},status=status.HTTP_200_OK)
 

@@ -21,7 +21,12 @@ from faults.models import (Category,Brand,Model,FaultCodes,SparePartImage,Parame
                             BoilerWorkingPrinciple,InstrumentUsage,SparePartsDefinitions,BoilerRepairGuide,BoilerBoardRepairer)
 from .models import OnboardModel, ConfigModel
 
+from django.db import transaction
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from forms.models import Form
+from forms.serializers import FormReplySerializer
+from notifications.push import UserNotificationPush
 from news.models import News
 from notifications.models import Notification
 from orders.models import Product,OrderNotification
@@ -1051,6 +1056,33 @@ class BoilerBoardRepairerView(APIView):
             return Response({"message": "item Başarıyla Silindi"},status=status.HTTP_200_OK)
         except BoilerBoardRepairer.DoesNotExist:
             return Response({"detail": "item bulunamadı"}, status=status.HTTP_404_NOT_FOUND)
+
+
+class FormReplyView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request, pk):
+        serializer = FormReplySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reply = serializer.validated_data['reply']
+        with transaction.atomic():
+            form = get_object_or_404(Form.objects.select_for_update(), pk=pk)
+            if form.reply != reply:
+                form.reply = reply
+                form.replied_at = timezone.now()
+                form.save(update_fields=['reply', 'replied_at'])
+                notification = Notification.objects.create(
+                    user_id=form.user_id,
+                    title='Formunuza yanıt geldi',
+                    message=f'“{form.title}” başlıklı formunuzun yanıtını Formlarım bölümünde okuyabilirsiniz.',
+                )
+                transaction.on_commit(
+                    lambda: UserNotificationPush().send(
+                        notification, {'kind': 'form_reply', 'form_id': str(pk)},
+                    ),
+                    robust=True,
+                )
+        return Response({'reply': form.reply, 'replied_at': form.replied_at})
 
 
 class FormView(APIView):
