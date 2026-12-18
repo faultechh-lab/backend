@@ -1,4 +1,7 @@
-from django.shortcuts import render
+from decimal import Decimal, InvalidOperation
+import logging
+
+from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, permissions
@@ -6,17 +9,20 @@ from .models import Product,  Payment, Order,OrderNotification,IbanNumber
 from .serializers import ProductSerializer, PaymentSerializer, OrderSerializer, OrderNotificationSerializer,IbanNumberSerializer
 import random
 from django.db import transaction
-from django.core.mail import EmailMultiAlternatives
+from django.core.mail import send_mail
 from django.conf import settings
-from accounts.models import MembershipChoices
+from accounts.models import MembershipChoices, PlanType, User
+from .membership_checkout import available_products, checkout_price
+
+logger = logging.getLogger(__name__)
 
 # Create your views here.
 
 class ProductListView(APIView):
     permission_classes = [permissions.IsAuthenticated]
     def get(self, request):
-        products = Product.objects.all()
-        serializer = ProductSerializer(products, many=True)
+        products = available_products(request.user).order_by("id")
+        serializer = ProductSerializer(products, many=True, context={"now": timezone.now()})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 class IbanNumberView(APIView):
@@ -36,12 +42,14 @@ class PaymentCreateView(APIView):
         if not product_id:
             return Response({'detail': 'product_id gerekli'}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            product = Product.objects.get(pk=product_id)
+            product = available_products(request.user).get(pk=product_id, is_renewal=False)
         except Product.DoesNotExist:
             return Response({'detail': 'Ürün bulunamadı'}, status=status.HTTP_404_NOT_FOUND)
         # Eğer amount verilmemişse indirimi varsa onu, yoksa ürün fiyatını kullan
         try:
-            amount_val = float(amount) if amount is not None else float(product.discount_price or product.price)
+            amount_val = checkout_price(product, timezone.now())
+            if product.type == PlanType.TEAM and amount is not None:
+                amount_val = float(amount)
         except Exception:
             return Response({'detail': 'amount geçersiz'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -74,72 +82,77 @@ class OrderNotificationCreateView(APIView):
     permission_classes = [permissions.IsAuthenticated]
     def post(self, request):
         product_id = request.data.get('product') or request.data.get('product_id')
-        order_number = request.data.get('order_number') or request.data.get('number') or request.data.get('code')
-        quantity = request.data.get('quantity') or 1
-        if not product_id or not order_number:
-            return Response({'detail': 'product ve order_number gerekli'}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            product = Product.objects.get(pk=product_id)
-        except Product.DoesNotExist:
-            return Response({'detail': 'Ürün bulunamadı'}, status=status.HTTP_404_NOT_FOUND)
-        existing = OrderNotification.objects.filter(user=request.user, product=product, order_number=str(order_number)).first()
-        if existing:
-            data = OrderNotificationSerializer(existing).data
-            self._send_notification_email(request.user, existing)
-            return Response(data, status=status.HTTP_200_OK)
+        number = request.data.get('order_number') or request.data.get('number') or request.data.get('code')
         serializer = OrderNotificationSerializer(data={
             'product': product_id,
-            'quantity': quantity,
-            'order_number': str(order_number),
-            'status': 'PENDING',
+            'order_number': number,
+            'quantity': request.data.get('quantity', 1),
         })
-        if serializer.is_valid():
-            instance = serializer.save(user=request.user)
-            self._send_notification_email(request.user, instance)
-            return Response(OrderNotificationSerializer(instance).data, status=status.HTTP_201_CREATED)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        serializer.is_valid(raise_exception=True)
+        product = serializer.validated_data['product']
+        quantity = serializer.validated_data['quantity']
+        if quantity < 1 or (product.type == PlanType.INDIVIDUAL and quantity != 1):
+            return Response({'detail': 'Geçersiz adet.'}, status=status.HTTP_400_BAD_REQUEST)
 
-    def _send_notification_email(self, user, notif: OrderNotification):
-        if user.membership_status != MembershipChoices.FREE:
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=request.user.pk)
+            orders = OrderNotification.objects.filter(user=user, product=product)
+            existing = orders.filter(order_number=serializer.validated_data['order_number']).first()
+            if existing:
+                if request.data.get('resend') is True and existing.status == 'PENDING':
+                    transaction.on_commit(lambda: self._send_notification_email(user, existing), robust=True)
+                return Response(OrderNotificationSerializer(existing).data)
+            if not available_products(user).filter(pk=product.pk).exists():
+                return Response({'detail': 'Bu üyelik kartı hesabınıza uygun değil.'}, status=status.HTTP_400_BAD_REQUEST)
+            if product.type == PlanType.INDIVIDUAL and orders.filter(status='PENDING').exists():
+                return Response({'detail': 'Onay bekleyen bir ödeme bildiriminiz var.'}, status=status.HTTP_409_CONFLICT)
+
+            total = checkout_price(product, timezone.now()) * quantity
+            if total > Decimal('99999999.99'):
+                return Response({'detail': 'Ödeme tutarı geçersiz.'}, status=status.HTTP_400_BAD_REQUEST)
+            expected = request.data.get('expected_amount')
+            if expected is not None:
+                try:
+                    matches_price = Decimal(str(expected)) == total
+                except InvalidOperation:
+                    matches_price = False
+                if not matches_price:
+                    return Response({
+                        'detail': 'Ödeme tutarı değişti. Üyelik ekranını yenileyin. Transfer yaptıysanız destekle iletişime geçin.',
+                    }, status=status.HTTP_409_CONFLICT)
+            instance = serializer.save(user=user, amount=total, is_renewal=product.is_renewal)
+            transaction.on_commit(lambda: self._send_notification_email(user, instance), robust=True)
+        return Response(OrderNotificationSerializer(instance).data, status=status.HTTP_201_CREATED)
+
+    def _send_notification_email(self, user, notification):
+        if not notification.is_renewal and user.membership_status != MembershipChoices.FREE:
             return
-        subject = f"Yeni Ödeme Bildirimi - {notif.order_number}"
-        from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', None) or getattr(settings, 'EMAIL_HOST_USER', None)
-        admin_mail = getattr(settings, 'ORDER_NOTIFICATION_EMAIL', None) or getattr(settings, 'DEFAULT_FROM_EMAIL', None) or getattr(settings, 'EMAIL_HOST_USER', None)
-        to = [admin_mail] if admin_mail else []
-        if not to:
+
+        sender = getattr(settings, 'DEFAULT_FROM_EMAIL', None) or getattr(settings, 'EMAIL_HOST_USER', None)
+        recipient = getattr(settings, 'ORDER_NOTIFICATION_EMAIL', None) or sender
+        if not recipient:
             return
-        text_body = "\n".join([
-            subject,
-            "",
-            f"Kullanıcı: {user.username}",
-            f"Email: {user.email}",
-            f"Ürün: {getattr(notif.product, 'title', '-')}",
-            f"Adet: {notif.quantity}",
-            f"Sipariş Numarası: {notif.order_number}",
-        ])
-        html_body = f"""
-        <html><body>
-        <div style='font-family:Arial,Helvetica,sans-serif;color:#0f172a;'>
-          <h2 style='margin:0 0 12px 0;'>Yeni Ödeme Bildirimi</h2>
-          <p><strong>Kullanıcı:</strong> {user.username}</p>
-          <p><strong>Email:</strong> {user.email}</p>
-          <p><strong>Ürün:</strong> {getattr(notif.product, 'title', '-')}</p>
-          <p><strong>Adet:</strong> {notif.quantity}</p>
-          <p><strong>Sipariş Numarası:</strong> <span style='font-weight:800;color:#0ea5e9'>{notif.order_number}</span></p>
-        </div>
-        </body></html>
-        """
-        msg = EmailMultiAlternatives(subject=subject, body=text_body, from_email=from_email, to=to)
-        msg.attach_alternative(html_body, "text/html")
+
+        label = 'Üyelik Uzatma Ödeme Bildirimi' if notification.is_renewal else 'Yeni Ödeme Bildirimi'
+        lines = [
+            f'Kullanıcı: {user.username}',
+            f'E-posta: {user.email}',
+            f'Ürün: {notification.product.title}',
+            f'Adet: {notification.quantity}',
+            f'Referans: {notification.order_number}',
+        ]
+        if notification.amount is not None:
+            lines.append(f'Tutar: {notification.amount:.2f} TL')
         try:
-            msg.send()
+            send_mail(f'{label} - {notification.order_number}', '\n'.join(lines), sender, [recipient])
         except Exception:
-            pass
+            logger.exception('Could not send email for order notification %s', notification.pk)
+
 
 class MyOrderNotificationView(APIView):
     permission_classes = [permissions.IsAuthenticated]
     def get(self, request):        
-        items = OrderNotification.objects.filter(user=request.user)
+        items = OrderNotification.objects.filter(user=request.user).select_related('product').order_by('-created_at')
         serializer = OrderNotificationSerializer(items, many=True)    
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -154,12 +167,14 @@ class PurchaseCreateView(APIView):
         if not product_id:
             return Response({'detail': 'product_id gerekli'}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            product = Product.objects.get(pk=product_id)
+            product = available_products(request.user).get(pk=product_id, is_renewal=False)
         except Product.DoesNotExist:
             return Response({'detail': 'Ürün bulunamadı'}, status=status.HTTP_404_NOT_FOUND)
         # amount yoksa ürünün indirimli fiyatını, o da yoksa normal fiyatını kullan
         try:
-            amount_val = float(amount) if amount is not None else float(product.discount_price or product.price)
+            amount_val = checkout_price(product, timezone.now())
+            if product.type == PlanType.TEAM and amount is not None:
+                amount_val = float(amount)
         except Exception:
             return Response({'detail': 'amount geçersiz'}, status=status.HTTP_400_BAD_REQUEST)
 

@@ -1,8 +1,20 @@
+from .membership_checkout import checkout_price, discount_is_active
 from rest_framework import serializers
 from .models import Product, Payment, Order, OrderNotification, IbanNumber
 
 
 class ProductSerializer(serializers.ModelSerializer):
+    checkout_amount = serializers.SerializerMethodField()
+
+    def get_checkout_amount(self, obj):
+        return str(checkout_price(obj, self.context['now']))
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not discount_is_active(instance, self.context['now']):
+            data['discount_price'] = '0.00'
+        return data
+
     class Meta:
         model = Product
         fields = '__all__'
@@ -35,6 +47,7 @@ class OrderSerializer(serializers.ModelSerializer):
 
 class OrderNotificationSerializer(serializers.ModelSerializer):
     user = serializers.PrimaryKeyRelatedField(read_only=True)
+    product_title = serializers.CharField(source="product.title", read_only=True)
     status_display = serializers.SerializerMethodField(read_only=True)
 
     class Meta:

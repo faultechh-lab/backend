@@ -13,6 +13,7 @@ from forms.models import FormImage,Form
 from news.models import News
 from notifications.models import Notification
 from orders.models import Product,OrderNotification, OrderStatus
+from orders.membership_checkout import apply_membership_payment
 from accounts.models import MembershipChoices,FCMPushToken
 from django.utils import timezone
 from datetime import timedelta
@@ -261,32 +262,28 @@ class OrderNotificationSerializer(MembershipAuditSerializerMixin, serializers.Mo
         model = OrderNotification
         fields = '__all__'
 
-    def _normalize_status(self, value: str) -> str:
-        if not value:
-            return value
-        # Accept both codes and Turkish labels
-        mapping = {
+    def validate_status(self, value):
+        labels = {
             'Bekliyor': OrderStatus.PENDING,
             'Tamamlandı': OrderStatus.COMPLETED,
             'İptal Edildi': OrderStatus.CANCELLED,
         }
-        # Already a valid code
-        if value in OrderStatus.values:
-            return value
-        return mapping.get(str(value), value)
+        value = labels.get(value, value)
+        if value not in OrderStatus.values:
+            raise serializers.ValidationError('Geçersiz sipariş durumu.')
+        return value
 
     @transaction.atomic
     def update(self, instance, validated_data):
         instance = OrderNotification.objects.select_for_update().get(pk=instance.pk)
+        if instance.amount is not None:
+            for field in ('user', 'product', 'quantity', 'order_number'):
+                if field in validated_data and validated_data[field] != getattr(instance, field):
+                    raise serializers.ValidationError({field: 'Kayıtlı ödeme bilgisi değiştirilemez.'})
+
         previous_status = instance.status
         instance = super().update(instance, validated_data)
 
-        if instance.status == OrderStatus.COMPLETED and previous_status != OrderStatus.COMPLETED:
-            now = timezone.now()
-            user = User.objects.select_for_update().get(pk=instance.user_id)
-            user.membership_status = MembershipChoices.PREMIUM
-            user.membership_created_at = now
-            user.membership_expires_at = now + timedelta(days=365)
-            user.save(update_fields=['membership_status', 'membership_created_at', 'membership_expires_at'])
+        apply_membership_payment(instance, previous_status)
 
         return instance

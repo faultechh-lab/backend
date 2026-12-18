@@ -30,6 +30,10 @@ class Product(models.Model):
     discount_price = models.DecimalField(max_digits=10, decimal_places=2)
     description = models.TextField()
     
+    is_active = models.BooleanField(default=True, verbose_name='Satışta')
+    is_renewal = models.BooleanField(default=False, verbose_name='Üyelik uzatma kartı')
+    promotion_ends_on = models.DateField(null=True, blank=True, verbose_name='İndirim bitiş tarihi (hariç)')
+
     class Meta:
         verbose_name = 'Ürün'
         verbose_name_plural = '01-Ürünler'
@@ -78,6 +82,9 @@ class OrderNotification(models.Model):
     product = models.ForeignKey(Product, on_delete=models.CASCADE)
     quantity = models.IntegerField(default=1)
     order_number = models.CharField(max_length=6)
+    amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, editable=False)
+    is_renewal = models.BooleanField(default=False, editable=False)
+    membership_applied_at = models.DateTimeField(null=True, blank=True, editable=False)
     status = models.CharField(
         max_length=50,
         choices=OrderStatus.choices,
