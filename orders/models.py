@@ -84,6 +84,9 @@ class OrderNotification(models.Model):
     order_number = models.CharField(max_length=6)
     amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, editable=False)
     is_renewal = models.BooleanField(default=False, editable=False)
+    membership_years = models.PositiveSmallIntegerField(
+        null=True, editable=False, verbose_name='Uygulanan yıl',
+    )
     membership_applied_at = models.DateTimeField(null=True, blank=True, editable=False)
     status = models.CharField(
         max_length=50,

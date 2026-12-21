@@ -1385,7 +1385,7 @@ class ProductView(APIView):
 class OrderNotificationView(APIView):
     permission_classes=[IsAdminUser]
     def get(self, request):
-        items = OrderNotification.objects.all()
+        items = OrderNotification.objects.select_related('user', 'product').prefetch_related('user__companies')
         serializer = OrderNotificationSerializer(items, many=True,context={'request': request})
         return Response(serializer.data,status=status.HTTP_200_OK)
     

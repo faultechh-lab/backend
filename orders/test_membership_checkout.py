@@ -77,7 +77,9 @@ class MembershipCheckoutTests(TestCase):
             self.assertEqual(self.approve(created.data['id'], 'PENDING').status_code, 200)
             self.assertEqual(self.approve(created.data['id']).status_code, 200)
         self.member.refresh_from_db()
-        self.assertEqual(self.member.membership_expires_at, AFTER + timedelta(days=425))
+        # The one-year term crosses 29 February 2028.
+        self.assertEqual(self.member.membership_expires_at, (AFTER + timedelta(days=60)).replace(year=2028))
+        self.assertEqual(OrderNotification.objects.get(pk=created.data['id']).membership_years, 1)
         self.assertEqual(self.member.renewal_count, 2)
         self.assertEqual(OrderNotification.objects.get(pk=created.data['id']).amount, Decimal('2200.00'))
 
@@ -91,3 +93,106 @@ class MembershipCheckoutTests(TestCase):
             self.assertEqual(self.approve(created.data['id']).status_code, 200)
         self.expired.refresh_from_db()
         self.assertEqual(self.expired.membership_expires_at, AFTER + timedelta(days=365))
+
+    def confirm_years(self, order, years, **kwargs):
+        self.client.force_authenticate(self.admin)
+        return self.client.patch(f'/api/config/order-notification/?id={order.pk}', {
+            'status': 'COMPLETED', 'approval_years': years, **kwargs,
+        }, format='multipart')
+
+    def test_five_years_preserves_time_and_records_actor_only_once(self):
+        from accounts.models import AuditLog
+        order = OrderNotification.objects.create(user=self.member, product=self.renewal,
+                                                 amount=2200, order_number='123456')
+        current = self.member.membership_expires_at
+        self.client.force_authenticate(self.admin)
+        with patch('orders.membership_checkout.timezone.now', return_value=AFTER):
+            preview = self.client.get('/api/config/order-notification/').data[0]['approval']
+            expected = current.replace(year=current.year + 5)
+            self.assertEqual(datetime.fromisoformat(preview['expiries'][4]), expected)
+            result = self.confirm_years(order, 5, expected_expiry=preview['current'])
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual(result.data['membership_years'], 5)
+            self.assertEqual(self.confirm_years(order, 5).status_code, 200)
+            self.approve(order.pk, 'PENDING')
+            self.assertEqual(self.confirm_years(order, 2).status_code, 400)
+            self.assertEqual(self.confirm_years(order, 5).status_code, 200)
+        self.member.refresh_from_db()
+        self.assertEqual(self.member.membership_expires_at, expected)
+        log = AuditLog.objects.get(user=self.member, details__source='order_confirmation')
+        self.assertEqual(log.details['membership_years'], 5)
+        self.assertEqual(log.details['actor_username'], 'admin')
+        self.assertEqual(log.details['order_number'], '123456')
+
+    def test_invalid_or_stale_approval_rolls_back(self):
+        order = OrderNotification.objects.create(user=self.member, product=self.renewal, order_number='123456')
+        self.assertEqual(self.confirm_years(order, 2, expected_end_date='2020-01-01').status_code, 400)
+        for value in (0, 6, '1.5', 'abc'):
+            self.assertEqual(self.confirm_years(order, value).status_code, 400)
+        self.assertEqual(self.confirm_years(order, 3, expected_expiry='').status_code, 400)
+        self.assertEqual(self.confirm_years(order, 3, expected_expiry=BEFORE.isoformat()).status_code, 400)
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'PENDING')
+        self.assertIsNone(order.membership_years)
+        self.assertIsNone(order.membership_applied_at)
+
+    def test_new_account_and_leap_year(self):
+        order = OrderNotification.objects.create(user=self.new, product=self.initial, order_number='123456')
+        leap = datetime(2028, 2, 29, 12, tzinfo=timezone.utc)
+        with patch('orders.membership_checkout.timezone.now', return_value=leap):
+            self.assertEqual(self.confirm_years(order, 3, expected_expiry='').status_code, 200)
+        self.new.refresh_from_db()
+        self.assertEqual(self.new.membership_expires_at, leap.replace(year=2031, day=28))
+
+    def test_team_extends_company_only_with_unambiguous_owner(self):
+        from accounts.models import Company
+        from types import SimpleNamespace
+        from accounts.permissions import HasPremiumContentAccess
+        team = Product.objects.create(type='TEAM', title='Team', price=5000, discount_price=0)
+        order = OrderNotification.objects.create(user=self.new, product=team, order_number='123456')
+        with patch('orders.membership_checkout.timezone.now', return_value=BEFORE):
+            self.assertEqual(self.confirm_years(order, 2).status_code, 400)
+            company = Company.objects.create(user=self.new, service_name='Test', membership_expires_at=AFTER)
+            self.assertEqual(self.confirm_years(order, 2).status_code, 200)
+        self.new.refresh_from_db()
+        company.refresh_from_db()
+        self.assertEqual(company.membership_expires_at, AFTER.replace(year=2028))
+        self.assertEqual(self.new.membership_type, 'TEAM')
+        with patch('accounts.permissions.timezone.now', return_value=AFTER.replace(year=2027)):
+            self.assertTrue(HasPremiumContentAccess().has_permission(SimpleNamespace(user=self.new), None))
+        self.assertEqual(self.new.membership_status, 'PREMIUM')
+        self.assertEqual(company.membership_history.count(), 1)
+
+    def test_django_admin_four_years(self):
+        from django.contrib import admin
+        from django.test import RequestFactory
+        order = OrderNotification.objects.create(user=self.new, product=self.initial, order_number='432100')
+        request = RequestFactory().post('/')
+        request.user = self.admin
+        request.user.is_superuser = True
+        model_admin = admin.site._registry[OrderNotification]
+        form_class = model_admin.get_form(request, order)
+        form = form_class({'status': 'COMPLETED', 'approval_years': '4'}, instance=order)
+        self.assertTrue(form.is_valid(), form.errors)
+        with patch('orders.membership_checkout.timezone.now', return_value=AFTER):
+            model_admin.save_model(request, form.save(commit=False), form, True)
+        order.refresh_from_db()
+        self.new.refresh_from_db()
+        self.assertEqual(order.membership_years, 4)
+        self.assertEqual(self.new.membership_expires_at, AFTER.replace(year=2030))
+        self.assertTrue(form_class(instance=order).fields['approval_years'].disabled)
+
+    def test_mobile_cannot_choose_duration_or_approve(self):
+        self.client.force_authenticate(self.new)
+        with patch('orders.views.timezone.now', return_value=BEFORE):
+            response = self.client.post('/api/orders/order-notifications/create/', {
+                'product': self.initial.pk, 'order_number': '123456', 'expected_amount': '2200.00',
+                'status': 'COMPLETED', 'approval_years': 5, 'membership_years': 5,
+            }, format='json')
+        self.assertEqual(response.status_code, 201)
+        order = OrderNotification.objects.get(pk=response.data['id'])
+        self.assertEqual(order.status, 'PENDING')
+        self.assertIsNone(order.membership_years)
+        self.assertEqual(self.client.patch(f'/api/config/order-notification/?id={order.pk}', {
+            'status': 'COMPLETED', 'approval_years': 5,
+        }).status_code, 403)

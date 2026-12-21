@@ -7,16 +7,16 @@ from django.db import router, transaction
 from .utils import create_audit_log
 
 
-_membership_audit_context = ContextVar('membership_audit_context', default=(None, 'system'))
+_membership_audit_context = ContextVar('membership_audit_context', default=(None, 'system', {}))
 _period_fields = ('membership_created_at', 'membership_expires_at')
 
 
 @contextmanager
-def membership_audit_context(request, source):
+def membership_audit_context(request, source, **metadata):
     actor = getattr(request, 'user', None)
     if not getattr(actor, 'is_authenticated', False):
         actor = None
-    token = _membership_audit_context.set((actor, source))
+    token = _membership_audit_context.set((actor, source, metadata))
     try:
         yield
     finally:
@@ -85,8 +85,9 @@ def audit_membership_save(entity):
                 current = _state(saved, entity)
                 action = _membership_action(previous, current)
                 if action:
-                    actor, source = _membership_audit_context.get()
+                    actor, source, metadata = _membership_audit_context.get()
                     details = {
+                        **metadata,
                         'entity': entity,
                         'source': source,
                         'actor_id': str(actor.pk) if actor else None,

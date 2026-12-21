@@ -13,7 +13,7 @@ from forms.models import FormImage,Form
 from news.models import News
 from notifications.models import Notification
 from orders.models import Product,OrderNotification, OrderStatus
-from orders.membership_checkout import apply_membership_payment
+from orders.membership_checkout import apply_membership_payment, approval_preview
 from accounts.models import MembershipChoices,FCMPushToken
 from django.utils import timezone
 from datetime import timedelta
@@ -247,6 +247,22 @@ class ProductSerializer(serializers.ModelSerializer):
 
 class OrderNotificationSerializer(MembershipAuditSerializerMixin, serializers.ModelSerializer):
     membership_audit_source = 'order_confirmation'
+    approval = serializers.SerializerMethodField()
+    approval_years = serializers.IntegerField(min_value=1, max_value=5, required=False, write_only=True)
+    expected_end_date = serializers.DateField(required=False, write_only=True)
+    expected_expiry = serializers.DateTimeField(required=False, allow_null=True, write_only=True)
+
+    def get_approval(self, obj):
+        return approval_preview(obj)
+
+    def validate(self, attrs):
+        if self.instance is None and attrs.get('status') == OrderStatus.COMPLETED:
+            raise serializers.ValidationError({'detail': 'Önce ödeme bildirimini oluşturun.'})
+        approval_fields = {'approval_years', 'expected_expiry', 'expected_end_date'}
+        if approval_fields.intersection(attrs) and attrs.get('status') != OrderStatus.COMPLETED:
+            raise serializers.ValidationError({'detail': 'Süre yalnızca ödeme onayında seçilebilir.'})
+        return attrs
+
     username = serializers.CharField(source='user.username', read_only=True)
     avatar = serializers.ImageField(source='user.avatar', read_only=True)
     company = serializers.CharField(source='user.company', read_only=True)
@@ -282,8 +298,15 @@ class OrderNotificationSerializer(MembershipAuditSerializerMixin, serializers.Mo
                     raise serializers.ValidationError({field: 'Kayıtlı ödeme bilgisi değiştirilemez.'})
 
         previous_status = instance.status
+        if instance.membership_applied_at and 'approval_years' in validated_data:
+            if validated_data['approval_years'] != (instance.membership_years or 1):
+                raise serializers.ValidationError({'detail': 'Bu ödeme daha önce farklı süreyle onaylanmış.'})
+        years = validated_data.pop('approval_years', 1)
+        preview = {key: validated_data.pop(key) for key in ('expected_expiry', 'expected_end_date')
+                   if key in validated_data}
         instance = super().update(instance, validated_data)
 
-        apply_membership_payment(instance, previous_status)
+        apply_membership_payment(instance, previous_status, years=years,
+                                 request=self.context.get('request'), **preview)
 
         return instance
