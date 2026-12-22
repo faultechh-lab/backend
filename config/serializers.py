@@ -2,7 +2,9 @@ from rest_framework import serializers
 from .models import OnboardModel
 from accounts.models import User,Company,DefinedDevice,DeviceRenewal,MembershipHistory
 from accounts.membership_audit import MembershipAuditSerializerMixin
-from django.db import transaction
+from accounts.trial_access import TRIAL_DURATION
+from .trial_report import legacy_matches, can_view_matches
+from django.db import transaction, models
 from faults.models import (Category,Brand,Model,FaultCodes,SparePartImage,Parameter,ParameterImage,BoilerCardRepairImage,
                             BoilerCardRepair,BoilerPartImage,BoilerPart,Video,RoomTermostat,
                             RoomTermostatImage,BoilerWorkingPrinciple,InstrumentUsage,SparePartsDefinitions,
@@ -23,11 +25,36 @@ class OnboardSerializer(serializers.ModelSerializer):
         model = OnboardModel
         fields ='__all__'
 
+class UserListSerializer(serializers.ListSerializer):
+    def to_representation(self, data):
+        users = list(data.all() if isinstance(data, models.manager.BaseManager) else data)
+        if can_view_matches(self.context):
+            self.context['legacy_matches'] = legacy_matches(users)
+        return super().to_representation(users)
+
+
 class UserSerializer(MembershipAuditSerializerMixin, serializers.ModelSerializer):
+    trial_info = serializers.SerializerMethodField()
+
+    def get_trial_info(self, obj):
+        if obj.trial_started_at:
+            return {'ends_at': (obj.trial_started_at + TRIAL_DURATION).isoformat()}
+        if not obj.has_used_trial:
+            return {}
+        if not can_view_matches(self.context):
+            return {'restricted': True}
+        if obj.trial_denial_reason:
+            return {'reason': obj.trial_denial_reason}
+        matches = self.context.get('legacy_matches')
+        if matches is None:
+            matches = legacy_matches([obj])
+        return {'matches': matches.get(obj.pk, [])}
+
     platform = serializers.SerializerMethodField()
     class Meta:
         model = User
-        exclude =('password','groups','user_permissions','verification_code',
+        list_serializer_class = UserListSerializer
+        exclude =('trial_denial_reason','password','groups','user_permissions','verification_code',
         'verification_code_sent_at','device_renewals_code','device_renewals_code_sent_at','password_reset_code',
         'password_reset_code_sent_at',
         )

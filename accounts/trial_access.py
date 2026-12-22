@@ -19,9 +19,14 @@ def is_active_trial(user, now):
 
 
 def _claim_trial_identities(digests, started_at):
-    matches = TrialUsageIdentity.objects.filter(digest__in=digests.values())
-    if matches.exists():
-        return False
+    def matching_kinds():
+        return set(TrialUsageIdentity.objects.filter(
+            digest__in=digests.values()
+        ).values_list('kind', flat=True))
+
+    conflicts = matching_kinds()
+    if conflicts:
+        return conflicts
 
     try:
         with transaction.atomic():
@@ -31,10 +36,11 @@ def _claim_trial_identities(digests, started_at):
             ])
     except IntegrityError:
         # Another account may have claimed one identity between the check and insert.
-        if matches.exists():
-            return False
+        conflicts = matching_kinds()
+        if conflicts:
+            return conflicts
         raise
-    return True
+    return set()
 
 
 def ensure_trial(user):
@@ -42,19 +48,22 @@ def ensure_trial(user):
     with transaction.atomic():
         account = User.objects.select_for_update().only(
             'membership_status', 'first_membership_date', 'renewal_count',
-            'has_used_trial', 'trial_started_at', 'email', 'device_id',
+            'has_used_trial', 'trial_started_at', 'email', 'device_id', 'trial_denial_reason',
         ).get(pk=user.pk)
 
         if not account.has_used_trial:
             updates = {}
             if account.membership_status == MembershipChoices.PREMIUM or account.first_membership_date or account.renewal_count:
-                updates = {'has_used_trial': True}
+                updates = {'has_used_trial': True, 'trial_denial_reason': 'premium'}
             elif account.membership_status == MembershipChoices.FREE and account.trial_started_at is None:
                 digests = trial_identity_digests(account.email, account.device_id)
                 if len(digests) == 2:
                     started_at = timezone.now()
-                    updates = {'has_used_trial': True}
-                    if _claim_trial_identities(digests, started_at):
+                    updates = {'has_used_trial': True, 'trial_denial_reason': None}
+                    conflicts = _claim_trial_identities(digests, started_at)
+                    if conflicts:
+                        updates['trial_denial_reason'] = 'both' if len(conflicts) == 2 else next(iter(conflicts))
+                    else:
                         updates['trial_started_at'] = started_at
             if updates:
                 User.objects.filter(pk=account.pk).update(**updates)
@@ -63,4 +72,5 @@ def ensure_trial(user):
 
         user.has_used_trial = account.has_used_trial
         user.trial_started_at = account.trial_started_at
+        user.trial_denial_reason = account.trial_denial_reason
     return user

@@ -138,8 +138,9 @@ class TrialAccessTests(TestCase):
         member = User.objects.create_user(
             username='other', email='other@example.com', device_id=self.user.device_id,
         )
-        with patch('django.db.models.QuerySet.exists', side_effect=[False, True]):
+        with patch('django.db.models.QuerySet.values_list', side_effect=[[], ['device']]):
             ensure_trial(member)
+        self.assertEqual(member.trial_denial_reason, 'device')
         self.assertTrue(member.has_used_trial)
         self.assertIsNone(member.trial_started_at)
         self.assertEqual(TrialUsageIdentity.objects.count(), 2)

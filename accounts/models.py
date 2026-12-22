@@ -78,6 +78,11 @@ class User(AbstractUser):
     first_membership_date = models.DateTimeField(blank=True, null=True, verbose_name='İlk Üyelik Tarihi')
     renewal_count = models.PositiveIntegerField(default=0, verbose_name='Yenileme Sayısı')
     has_used_trial = models.BooleanField(default=False, verbose_name='3 Günlük Deneme Kullandı')
+    trial_denial_reason = models.CharField(
+        max_length=12, null=True, editable=False, verbose_name='Deneme verilmeme nedeni',
+        choices=[('email', 'E-posta'), ('device', 'Cihaz'), ('both', 'E-posta ve cihaz'),
+                 ('premium', 'Premium üyelik geçmişi')],
+    )
     trial_started_at = models.DateTimeField(null=True, blank=True, verbose_name='Deneme Başlangıç Tarihi')
     password_reset_code = models.CharField(max_length=4, null=True, blank=True)
     password_reset_code_sent_at = models.DateTimeField(null=True, blank=True)
