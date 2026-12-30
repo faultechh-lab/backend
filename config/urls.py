@@ -1,6 +1,6 @@
 from django.urls import path,include
 from .views import (
-    OnboardView,
+    OnboardView, DeviceRenewalCodeView,
     ConfigView,UserView,UserListView,CompanyView,DefinedDeviceView,DeviceRenewalView,AdminLoginView,
     CategoryView,BrandView,ModelView,FaultCodesView,ParameterView,BoilerPartView,BoilerCardRepairView,
     BoilerWorkingPrincipleView,VideoView,RoomTermostatView,InstrumentUsageView,SparePartsDefinitionsView,
@@ -11,6 +11,7 @@ from .views import (
 
 urlpatterns=[
     path('', ConfigView.as_view(), name='config'),
+    path('user-list/<uuid:pk>/renewal-code/', DeviceRenewalCodeView.as_view(), name='device-renewal-code'),
     path('user-list/', UserListView.as_view(), name='user-list'),
     path('user-list/<uuid:pk>/', UserView.as_view(), name='user-detail'),
     path('company-list/', CompanyView.as_view(), name='company-list'),

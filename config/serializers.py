@@ -49,6 +49,12 @@ class UserSerializer(MembershipAuditSerializerMixin, serializers.ModelSerializer
         return reports.get(obj.pk, {})
 
     platform = serializers.SerializerMethodField()
+    can_view_renewal_code = serializers.SerializerMethodField()
+
+    def get_can_view_renewal_code(self, obj):
+        actor = getattr(self.context.get('request'), 'user', None)
+        return bool(actor and actor.is_staff and actor.is_superuser)
+
     class Meta:
         model = User
         list_serializer_class = UserListSerializer

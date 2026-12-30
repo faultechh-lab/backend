@@ -177,6 +177,30 @@ class AdminLoginView(APIView):
         return Response({"token": token.key}, status=status.HTTP_200_OK)
 
 
+class DeviceRenewalCodeView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request, pk):
+        from accounts.models import AuditLog
+        from accounts.utils import create_audit_log
+
+        if not request.user.is_superuser:
+            return Response({'detail': 'Bu işlem için yetkiniz yok.'}, status=403)
+        user = get_object_or_404(User, pk=pk)
+        headers = {'Cache-Control': 'private, no-store'}
+        if not user.device_renewals_code or not user.device_renewals_code_sent_at:
+            return Response({'state': 'missing'}, headers=headers)
+        sent = user.device_renewals_code_sent_at
+        if user.device_renewals_code_expired:
+            return Response({'state': 'expired', 'sent_at': sent}, headers=headers)
+        create_audit_log(
+            user=user, action=AuditLog.ActionChoices.DEVICE_CHANGE, request=request,
+            details={'event': 'DEVICE_RENEWAL_CODE_VIEWED', 'actor_username': request.user.username},
+        )
+        return Response({'state': 'active', 'code': user.device_renewals_code,
+                         'sent_at': sent}, headers=headers)
+
+
 class UserListView(APIView):
     permission_classes=[IsAdminUser]
 
