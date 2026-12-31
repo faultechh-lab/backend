@@ -97,7 +97,8 @@ class ExpiryTests(TestCase):
         member = self.create('due', membership_expires_at=self.now)
         with TemporaryDirectory() as tmp:
             marker = Path(tmp) / 'heartbeat'
-            with patch('accounts.expiry_schedule.LAST_SUCCESS', marker):
+            with patch('accounts.expiry_schedule.LAST_SUCCESS', marker), \
+                    patch('accounts.expiry_schedule.FIRST_RUN', Path(tmp) / 'first'):
                 self.assertEqual(self.client.get(path).status_code, 503)
                 member.refresh_from_db()
                 self.assertEqual(member.membership_status, 'PREMIUM')
@@ -107,3 +108,28 @@ class ExpiryTests(TestCase):
                 self.assertEqual(self.client.head(path).status_code, 204)
                 os.utime(marker, (1, 1))
                 self.assertEqual(self.client.get(path).status_code, 503)
+
+    def test_daily_schedule_and_health_across_new_year(self):
+        from datetime import datetime, timezone as utc
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from .expiry_schedule import daily_trigger
+
+        start = datetime(2026, 12, 31, 15, 48, tzinfo=utc.utc)
+        trigger = daily_trigger()
+        first = trigger.get_next_fire_time(None, start)
+        self.assertEqual(first.isoformat(), '2027-01-01T00:05:00+03:00')
+        self.assertEqual(trigger.get_next_fire_time(first, first), first + timedelta(days=1))
+        with TemporaryDirectory() as tmp, \
+                patch('accounts.expiry_schedule.FIRST_RUN', Path(tmp) / 'first') as marker, \
+                patch('accounts.expiry_schedule.LAST_SUCCESS', Path(tmp) / 'last'), \
+                patch('accounts.expiry_schedule.timezone.now') as clock:
+            marker.write_text(str(first.timestamp()))
+            clock.return_value = start
+            response = self.client.head('/health/membership-expiry/')
+            self.assertEqual(response.status_code, 204)
+            self.assertNotIn('Last-Modified', response)
+            self.assertEqual(response['X-Next-Run'], first.isoformat())
+            clock.return_value = first + timedelta(minutes=6)
+            self.assertEqual(self.client.head('/health/membership-expiry/').status_code, 503)

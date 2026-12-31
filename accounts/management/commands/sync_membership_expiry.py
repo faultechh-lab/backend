@@ -8,7 +8,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         modes = parser.add_mutually_exclusive_group()
-        modes.add_argument('--schedule', action='store_true', help='Run immediately and at each minute.')
+        modes.add_argument('--schedule', action='store_true', help='Run daily at 00:05 Europe/Istanbul.')
         modes.add_argument('--dry-run', action='store_true')
 
     def handle(self, *args, **options):
