@@ -14,7 +14,7 @@ def is_active_trial(user, now):
     started_at = user.trial_started_at
     return bool(
         user.membership_status == MembershipChoices.FREE
-        and user.has_used_trial and started_at and started_at <= now < started_at + TRIAL_DURATION
+        and not user.premium_lapsed_at and user.has_used_trial and started_at and started_at <= now < started_at + TRIAL_DURATION
     )
 
 

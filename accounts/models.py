@@ -71,6 +71,7 @@ class User(AbstractUser):
     phone_number = models.CharField(max_length=15, blank=True)
     device_id = models.CharField(max_length=50, blank=True, null=True, verbose_name='Tanımlı Cihaz')
     service_name = models.CharField(max_length=100, verbose_name='Servis Adı', blank=True, null=True)
+    premium_lapsed_at = models.DateTimeField(null=True, editable=False, verbose_name='Yenilenmeyen Premium bitişi')
     membership_status = models.CharField(max_length=50, blank=True, null=True, verbose_name='Üyelik Durumu', choices=MembershipChoices, default='FREE')
     membership_type = models.CharField(max_length=50, blank=True, null=True, verbose_name='Üyelik Türü', choices=PlanType.choices, default='INDIVIDUAL')
     membership_created_at = models.DateTimeField(blank=True, null=True)
@@ -172,6 +173,10 @@ class User(AbstractUser):
     @audit_membership_save('user')
     def save(self, *args, **kwargs):
         if self.membership_status == MembershipChoices.PREMIUM:
+            if kwargs.get('update_fields') is None or 'membership_status' in kwargs['update_fields']:
+                self.premium_lapsed_at = None
+                if kwargs.get('update_fields') is not None:
+                    kwargs['update_fields'] = set(kwargs['update_fields']) | {'premium_lapsed_at'}
             self.has_used_trial = True
             if kwargs.get('update_fields') is not None:
                 kwargs['update_fields'] = set(kwargs['update_fields']) | {'has_used_trial'}

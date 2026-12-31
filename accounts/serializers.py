@@ -7,6 +7,7 @@ from django.utils.translation import gettext as _
 from django.db.models import Q
 from django.utils import timezone
 from datetime import timedelta
+from .membership import membership_access_ends_at
 
 
 class RegisterSerializer(serializers.ModelSerializer):
@@ -80,11 +81,12 @@ class LoginSerializer(serializers.ModelSerializer):
         return attrs
 
 class CheckAuthSerializer(serializers.ModelSerializer):
+    membership_access_ends_at = serializers.SerializerMethodField()
     trial_ends_at = serializers.SerializerMethodField()
     server_now = serializers.SerializerMethodField()
 
     def get_trial_ends_at(self, obj):
-        if obj.trial_started_at and obj.has_used_trial and obj.membership_status != MembershipChoices.PREMIUM:
+        if not obj.premium_lapsed_at and obj.trial_started_at and obj.has_used_trial and obj.membership_status != MembershipChoices.PREMIUM:
             return obj.trial_started_at + timedelta(days=3)
         return None
 
@@ -101,7 +103,7 @@ class CheckAuthSerializer(serializers.ModelSerializer):
         fields = (
             'id', 'username', 'email', 'avatar','first_name', 'last_name','device_id',
             'is_verified','service_name','membership_status','membership_type','membership_status_display','membership_type_display','membership_created_at',
-            'membership_expires_at','is_staff', 'is_superuser','is_expired','is_premium','is_company', 'last_login', 'has_used_trial', 'trial_started_at', 'trial_ends_at', 'server_now'
+            'membership_expires_at','membership_access_ends_at','is_staff', 'is_superuser','is_expired','is_premium','is_company', 'last_login', 'has_used_trial', 'trial_started_at', 'trial_ends_at', 'server_now'
         )
 
     def get_is_premium(self, obj):
@@ -109,27 +111,13 @@ class CheckAuthSerializer(serializers.ModelSerializer):
             return True
         return False
 
+    def get_membership_access_ends_at(self, obj):
+        return membership_access_ends_at(obj)
+
     def get_is_expired(self, obj):
-        now = timezone.now()
+        expires_at = self.get_membership_access_ends_at(obj)
+        return expires_at is None or expires_at <= timezone.now()
 
-        # TEAM ise şirket üzerinden kontrol
-        if obj.membership_type == PlanType.TEAM:
-            # 1) Kullanıcının sahibi olduğu şirket
-            company = Company.objects.filter(user=obj).first()
-            # 2) Sahibiyse yok, DefinedDevice üzerinden bağlı olduğu şirket
-            if not company:
-                dd = DefinedDevice.objects.filter(user=obj).select_related('company').first()
-                company = dd.company if dd else None
-            expires_at = company.membership_expires_at if company else None
-        else:
-            expires_at = obj.membership_expires_at
-
-        # Tarih yoksa: expired = True
-        if not expires_at:
-            return True
-
-        # Şimdiki ana eşit veya küçükse süresi dolmuştur
-        return expires_at <= now
     def get_is_company(self, obj):
         if Company.objects.filter(user=obj).exists():
             return True
@@ -162,7 +150,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
             'trial_started_at',
         )
         read_only_fields = (
-            'id', 'membership_status', 'membership_created_at', 'membership_expires_at', 'is_verified', 'has_used_trial', 'trial_started_at'
+            'id', 'membership_status', 'membership_type', 'membership_created_at', 'membership_expires_at', 'is_verified', 'has_used_trial', 'trial_started_at'
         )
     def update(self, instance, validated_data):
         avatar = validated_data.get('avatar', None)

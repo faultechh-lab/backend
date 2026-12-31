@@ -16,6 +16,7 @@ ISTANBUL = ZoneInfo('Europe/Istanbul')
 def has_premium_history(user):
     return bool(
         user.membership_status == MembershipChoices.PREMIUM
+        or user.premium_lapsed_at
         or user.first_membership_date
         or user.renewal_count
         or user.membership_history.exists()

@@ -2,7 +2,8 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission
 
-from .models import Company, DefinedDevice, MembershipChoices, PlanType
+from .expiry import sync_user
+from .models import MembershipChoices
 from .trial_access import is_active_trial
 
 
@@ -15,16 +16,9 @@ class HasPremiumContentAccess(BasePermission):
             return False
         if user.is_staff:
             return True
+        expires_at = sync_user(user)
         now = timezone.now()
         if user.membership_status == MembershipChoices.PREMIUM:
-            if user.membership_type == PlanType.TEAM:
-                company = Company.objects.filter(user=user).first()
-                if not company:
-                    device = DefinedDevice.objects.filter(user=user).select_related('company').first()
-                    company = device.company if device else None
-                expires_at = company.membership_expires_at if company else None
-            else:
-                expires_at = user.membership_expires_at
             allowed = bool(expires_at and now < expires_at)
         else:
             allowed = is_active_trial(user, now)

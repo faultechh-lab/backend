@@ -29,3 +29,4 @@ tzdata==2025.2
 urllib3==2.5.0
 whitenoise==6.11.0
 django-import-export==4.4.0
+APScheduler==3.11.1

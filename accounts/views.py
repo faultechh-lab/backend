@@ -43,6 +43,7 @@ from rest_framework.throttling import AnonRateThrottle
 from django.db import DatabaseError, transaction
 from django.utils import timezone
 from .models import AuditLog,PlanType,MembershipChoices
+from .expiry import sync_user
 from .trial_access import ensure_trial, TRIAL_DURATION
 
 
@@ -194,6 +195,7 @@ class LoginView(APIView):
         serializer = self.login_serializer = LoginSerializer(data=request.data)
         if serializer.is_valid():
             user = serializer.validated_data["user"]
+            sync_user(user)
             update_last_login(None, user)
             token, created = Token.objects.get_or_create(user=user)
             if user.is_superuser:
@@ -311,6 +313,7 @@ class CheckAuthView(APIView):
         # Update last login on check auth
         update_last_login(None, user)
 
+        sync_user(user)
         ensure_trial(user)
         serializer = CheckAuthSerializer(request.user, many=False, context={'request': request})
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -324,6 +327,7 @@ class UserProfileView(APIView):
         if lang:
             translation.activate(lang)
             request.LANGUAGE_CODE = lang
+        sync_user(request.user)
         serializer = UserProfileSerializer(request.user, context={"request": request})
         return Response(serializer.data,status=status.HTTP_200_OK)
 
@@ -332,6 +336,7 @@ class UserProfileView(APIView):
         if lang:
             translation.activate(lang)
             request.LANGUAGE_CODE = lang
+        sync_user(request.user)
         serializer = UserProfileSerializer(request.user, data=request.data, partial=True, context={"request": request})
         if serializer.is_valid():
             serializer.save()
@@ -504,6 +509,7 @@ class DeviceRenewalCompleteView(APIView):
             if user.membership_type == PlanType.TEAM:
                 # user.user_defined_devices is a RelatedManager (reverse FK). Use bulk update.
                 user.user_defined_devices.update(device_id=data['device_id'])
+            sync_user(user)
             update_last_login(None, user)
             token, created = Token.objects.get_or_create(user=user)
 

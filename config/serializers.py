@@ -3,6 +3,8 @@ from .models import OnboardModel
 from accounts.models import User,Company,DefinedDevice,DeviceRenewal,MembershipHistory
 from accounts.membership_audit import MembershipAuditSerializerMixin
 from accounts.trial_access import TRIAL_DURATION
+from accounts.membership import membership_access_ends_at
+from accounts.expiry import sync_user
 from .trial_report import trial_reports, can_view_matches
 from django.db import transaction, models
 from faults.models import (Category,Brand,Model,FaultCodes,SparePartImage,Parameter,ParameterImage,BoilerCardRepairImage,
@@ -35,6 +37,20 @@ class UserListSerializer(serializers.ListSerializer):
 
 class UserSerializer(MembershipAuditSerializerMixin, serializers.ModelSerializer):
     trial_info = serializers.SerializerMethodField()
+    membership_access_ends_at = serializers.SerializerMethodField()
+
+    def get_membership_access_ends_at(self, obj):
+        return obj.access_end if hasattr(obj, 'access_end') else membership_access_ends_at(obj)
+
+    def update(self, instance, validated_data):
+        expiry = validated_data.get('membership_expires_at')
+        if (instance.premium_lapsed_at and instance.membership_type != 'TEAM'
+                and expiry and expiry > timezone.now()):
+            validated_data.setdefault('membership_status', MembershipChoices.PREMIUM)
+        user = super().update(instance, validated_data)
+        sync_user(user)
+        return user
+
 
     def get_trial_info(self, obj):
         if obj.trial_started_at:

@@ -15,6 +15,7 @@ from .serializers import (OnboardSerializer,UserSerializer,CompanySerializer,Def
                             BoilerBoardRepairerSerializer,FormSerializer,NewsSerializer,NotificationSerializer,ProductSerializer,
                             OrderNotificationSerializer,MembershipHistorySerializer
                             )
+from accounts.expiry import sync_memberships, sync_user, with_access_end
 from accounts.models import User,Company,DefinedDevice,DeviceRenewal,ExpoPushToken, FCMPushToken, MembershipChoices, MembershipHistory
 from rest_framework.authtoken.models import Token
 from faults.models import (Category,Brand,Model,FaultCodes,SparePartImage,Parameter,ParameterImage,BoilerCardRepair,BoilerCardRepairImage,Video,RoomTermostat,
@@ -205,7 +206,8 @@ class UserListView(APIView):
     permission_classes=[IsAdminUser]
 
     def get(self,request):
-        items = User.objects.all()
+        sync_memberships()
+        items = with_access_end(User.objects.all())
         serializer = UserSerializer(items,many=True, context={'request': request})
         return Response(serializer.data,status=status.HTTP_200_OK)
 
@@ -230,6 +232,7 @@ class UserView(APIView):
                 user = User.objects.get(pk=pk)
             except User.DoesNotExist:
                 return Response({"detail": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+            sync_user(user)
             serializer = UserSerializer(user, context={'request': request})
             return Response(serializer.data,status=status.HTTP_200_OK)
         users = User.objects.all()
@@ -1288,6 +1291,7 @@ class ExpoPushSendView(APIView):
             return Response({"detail": "Kullanıcı seçimi zorunlu (tek, çoklu veya tüm)"}, status=status.HTTP_400_BAD_REQUEST)
 
         if only_free:
+            sync_memberships(User.objects.filter(pk__in=targets))
             targets = list(
                 User.objects.filter(id__in=targets, membership_status=MembershipChoices.FREE).values_list('id', flat=True)
             )
@@ -1483,6 +1487,8 @@ class FCMSendView(APIView):
         else:
             return Response({"detail": "Kullanıcı seçimi zorunlu"}, status=400)
 
+        if membership_filter in ('premium', 'free'):
+            sync_memberships(User.objects.filter(pk__in=targets))
         if membership_filter == 'free':
             targets = list(
                 User.objects.filter(id__in=targets, membership_status=MembershipChoices.FREE).values_list('id', flat=True)
